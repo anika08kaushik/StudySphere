@@ -318,3 +318,54 @@ export const deleteFolder = async (req, res) => {
     });
   }
 };
+// Update file version
+export const updateFileVersion = async (request, response) => {
+  try {
+    const { fileId } = request.params
+    const { comment } = request.body || {}
+
+    const file = await File.findById(fileId)
+    if (!file) {
+      return response.status(404).json({
+        success: false,
+        message: "File not found",
+      })
+    }
+    // Validate requestor is in the same group
+    const membership = await Membership.findOne({
+      userId: request.user.userId,
+      groupId: file.groupId,
+      status: "active",
+    })
+    if (!membership) {
+      return response.status(403).json({
+        success: false,
+        message: "User is not a member of the file's group"
+      })
+    }
+    // Create new version
+    const newVersion = file.version + 1
+    file.versionHistory.push({
+      version: newVersion,
+      uploadedBy: request.user.userId,
+      changeType: "update",
+      comment: comment || "File updated",
+    })
+    file.version = newVersion
+    await file.save()
+    return response.status(200).json({
+      success: true,
+      message: "File version updated",
+      data: {
+        version: newVersion,
+        versionHistory: file.versionHistory,
+      }
+    })
+  } catch (error) {
+    console.error("Update file version error:", error)
+    return response.status(500).json({
+      success: false,
+      message: error.message || "Failed to update file version"
+    })
+  }
+}
