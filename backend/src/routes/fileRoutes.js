@@ -1,5 +1,4 @@
 import express from "express";
-
 import {
   uploadFile,
   getGroupFiles,
@@ -8,8 +7,11 @@ import {
   createFolder,
   getGroupFolders,
   deleteFolder,
+  shareFile,
+  updatePermissions,
+  updateFileVersion,
 } from "../controllers/fileController.js";
-
+import searchService from "../services/searchService.js";
 import upload from "../middleware/uploadMiddleware.js";
 import authenticate from "../middleware/authMiddleware.js";
 import authorizeGroup from "../middleware/authzMiddleware.js";
@@ -30,6 +32,21 @@ router.get(
   authenticate,
   authorizeGroup,
   getGroupFiles
+);
+
+// Search
+router.get(
+  '/search',
+  authenticate,
+  authorizeGroup,
+  searchService.searchFiles,
+);
+
+router.get(
+  '/search/suggestions',
+  authenticate,
+  authorizeGroup,
+  searchService.getSuggestions,
 );
 
 // Folders
@@ -74,14 +91,14 @@ router.post(
   "/:id/share",
   authenticate,
   authorizeGroup,
-  shareFile
+  shareFile,
 );
 
 router.post(
   "/:id/permissions",
   authenticate,
   authorizeGroup,
-  updatePermissions
+  updatePermissions,
 );
 
 // File versioning
@@ -89,7 +106,7 @@ router.post(
   "/:id/version",
   authenticate,
   authorizeGroup,
-  updateFileVersion
+  updateFileVersion,
 );
 
 export default router;

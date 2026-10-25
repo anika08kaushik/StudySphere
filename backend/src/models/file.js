@@ -47,6 +47,16 @@ const fileSchema = new mongoose.Schema(
       required: true,
     },
 
+    sharedWith: [{
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+    }],
+
+    permissions: {
+      type: [String],
+      default: ["view", "download"],
+    },
+
     version: {
       type: Number,
       default: 1,
