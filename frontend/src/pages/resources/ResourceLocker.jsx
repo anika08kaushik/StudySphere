@@ -49,9 +49,7 @@ export default function ResourceLocker({ groupId }) {
     }
 
     loadGroups()
-  }, [groupId])
-
-  useEffect(() => {
+  }, [groupId])    useEffect(() => {
     if (!activeGroupId) return
 
     const loadResources = async () => {
@@ -65,7 +63,15 @@ export default function ResourceLocker({ groupId }) {
         setFileList(filesResponse.data.data || [])
         setFolders(foldersResponse.data.data || [])
       } catch (loadError) {
-        setError(loadError.response?.data?.message || 'Unable to load resources.')
+        const msg = loadError.response?.data?.message || ''
+        // Show auth error specifically
+        if (msg && msg.includes('not a member')) {
+          setError('Access denied: You must be a group member to view resources.')
+        } else if (msg && msg.includes('Authentication')) {
+          setError('Authentication required. Please log in.')
+        } else {
+          setError(loadError.response?.data?.message || 'Unable to load resources.')
+        }
       } finally {
         setLoading(false)
       }
@@ -73,8 +79,7 @@ export default function ResourceLocker({ groupId }) {
 
     loadResources()
   }, [activeGroupId])
-
-  const handleUploadFile = async (e) => {
+    const handleUploadFile = async (e) => {
     e.preventDefault()
     if (!selectedFile) {
       setUploadError('Please select a file before uploading.')
@@ -99,21 +104,34 @@ export default function ResourceLocker({ groupId }) {
       setSelectedFile(null)
       setShowUploadModal(false)
     } catch (uploadError) {
-      const message = uploadError.response?.data?.message || 'Unable to upload resource.'
-      setUploadError(message)
-      setError(message)
+      const message = uploadError.response?.data?.message || ''
+      // Show auth error specifically
+      if (message && message.includes('not a member')) {
+        setUploadError('Access denied: You must be a group member to upload files.')
+      } else if (message && message.includes('Authentication')) {
+        setUploadError('Authentication required. Please log in.')
+      } else {
+        setUploadError(message)
+      }
     } finally {
       setUploading(false)
     }
-  }
-
-  const handleDeleteFile = async (fileId, e) => {
+  }    const handleDeleteFile = async (fileId, e) => {
     e.stopPropagation()
     try {
       await fileService.deleteFile(fileId)
       setFileList((prev) => prev.filter((f) => f._id !== fileId))
+      setError('')
     } catch (deleteError) {
-      setError(deleteError.response?.data?.message || 'Unable to delete resource.')
+      const msg = deleteError.response?.data?.message || ''
+      // Show auth error specifically
+      if (msg && msg.includes('not a member')) {
+        setError('Access denied: You must be a group member to delete files.')
+      } else if (msg && msg.includes('Authentication')) {
+        setError('Authentication required. Please log in.')
+      } else {
+        setError(deleteError.response?.data?.message || 'Unable to delete resource.')
+      }
     }
   }
 
