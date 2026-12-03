@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import User from '../models/User.js'
+import { sendWelcomeEmail } from '../services/emailService.js'
 
 const generateToken = (userId) => {
   return jwt.sign(
@@ -68,6 +69,11 @@ export const registerUser = async (request, response) => {
       bio,
     })
 
+    const emailResult = await sendWelcomeEmail({
+      to: user.email,
+      name: user.name,
+    })
+
     const token = generateToken(user._id)
 
     return response.status(201).json({
@@ -85,9 +91,17 @@ export const registerUser = async (request, response) => {
           profilePhoto: user.profilePhoto,
         },
         token,
+        welcomeEmailSent: emailResult.sent,
       },
     })
   } catch (error) {
+    if (error?.code === 11000) {
+      return response.status(409).json({
+        success: false,
+        message: 'User already exists',
+      })
+    }
+
     console.error('Registration error:', error)
 
     return response.status(500).json({
