@@ -17,6 +17,7 @@ import activityRoutes from './routes/activityRoutes.js'
 import authRoutes from './routes/authRoutes.js'
 import userRoutes from './routes/userRoutes.js'
 import groupRoutes from './routes/groupRoutes.js'
+import adminRoutes from './routes/adminRoutes.js'
 import taskRoutes from './routes/taskRoutes.js'
 import focusRoutes from './routes/focusRoutes.js'
 import privateChatRoutes from './routes/privateChatRoutes.js'
@@ -53,6 +54,7 @@ app.use('/api/activities', activityRoutes)
 app.use('/api/auth', authRoutes)
 app.use('/api/users', userRoutes)
 app.use('/api/groups', groupRoutes)
+app.use('/api/admin', adminRoutes)
 
 app.get('/api/health', (_request, response) => {
   response.status(200).json({
