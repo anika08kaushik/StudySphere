@@ -163,3 +163,54 @@ export const sendWelcomeEmail = async ({ to, name }) => {
     }
   }
 }
+
+/**
+ * Builds the email OTP template for login verification.
+ */
+export const buildLoginOTPTemplate = ({ name, otp }) => {
+  const displayName = String(name || 'Student').trim() || 'Student'
+  const safeName = escapeHtml(displayName)
+  const safeOTP = escapeHtml(otp)
+
+  return {
+    subject: 'Your StudySphere login verification code',
+    text: [
+      `Hi ${displayName},`,
+      '',
+      `Your StudySphere login verification code is: ${otp}`,
+      '',
+      'This code expires in 5 minutes.',
+      'Do not share this code with anyone.',
+      '',
+      'The StudySphere Team',
+    ].join('\n'),
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 28px; background: #F8F5FF; color: #493A63;">
+        <div style="background: white; padding: 30px; border-radius: 14px; text-align: center;">
+          <h2>StudySphere Login Verification</h2>
+          <p>Hello ${safeName},</p>
+          <p>Use this code to complete your login:</p>
+          <div style="font-size: 32px; font-weight: bold; letter-spacing: 8px; padding: 20px; background: #F0E9FF; border-radius: 10px;">
+            ${safeOTP}
+          </div>
+          <p>This code expires in 5 minutes.</p>
+          <p>Do not share this code with anyone.</p>
+        </div>
+      </div>
+    `.trim(),
+  }
+}
+
+/**
+ * Sends a login OTP email. Deliberately throws on delivery failure.
+ */
+export const sendLoginOTPEmail = async ({ to, name, otp }) => {
+  const template = buildLoginOTPTemplate({ name, otp })
+
+  return sendEmail({
+    to,
+    subject: template.subject,
+    text: template.text,
+    html: template.html,
+  })
+}
