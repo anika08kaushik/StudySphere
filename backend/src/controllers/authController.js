@@ -6,7 +6,7 @@ import LoginOTP from '../models/LoginOTP.js'
 import { sendWelcomeEmail, sendLoginOTPEmail } from '../services/emailService.js'
 
 const OTP_EXPIRY_MS = 5 * 60 * 1000
-const OTP_RESEND_COOLDOWN_MS = 60 * 1000
+const OTP_RESEND_COOLDOWN_MS = 5 * 1000
 const MAX_OTP_ATTEMPTS = 5
 
 const generateToken = (userId) => {

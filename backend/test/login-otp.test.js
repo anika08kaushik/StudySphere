@@ -246,7 +246,7 @@ test('loginUser: email delivery failure deletes pending OTP and returns 503', as
   })
 })
 
-test('loginUser: immediate resend within 60s cooldown returns HTTP 429', async (t) => {
+test('loginUser: immediate resend within 5s cooldown returns HTTP 429', async (t) => {
   await withEnv({
     JWT_SECRET: 'test-jwt-secret',
     OTP_SECRET: 'test-otp-secret',
@@ -260,7 +260,7 @@ test('loginUser: immediate resend within 60s cooldown returns HTTP 429', async (
     }))
     t.mock.method(LoginOTP, 'findOne', () => createQuery({
       _id: 'recent-otp',
-      createdAt: new Date(Date.now() - 10 * 1000),
+      createdAt: new Date(Date.now() - 2 * 1000),
       expiresAt: new Date(Date.now() + 4 * 60 * 1000),
       consumedAt: null,
     }))
@@ -276,6 +276,52 @@ test('loginUser: immediate resend within 60s cooldown returns HTTP 429', async (
     assert.equal(res.statusCode, 429)
     assert.equal(res.body.success, false)
     assert.equal(createMock.mock.callCount(), 0)
+  })
+})
+
+test('loginUser: resend after 5s cooldown sends a new OTP', async (t) => {
+  await withEnv({
+    JWT_SECRET: 'test-jwt-secret',
+    OTP_SECRET: 'test-otp-secret',
+  }, async () => {
+    const passwordHash = await bcrypt.hash('secret123', 10)
+    const sentEmails = []
+
+    setEmailTransporter({
+      async sendMail(mail) {
+        sentEmails.push(mail)
+        return { messageId: 'otp-resend-1' }
+      },
+    })
+
+    t.mock.method(User, 'findOne', () => createQuery({
+      _id: '507f1f77bcf86cd799439011',
+      name: 'Anika',
+      email: 'anika@university.edu',
+      password: passwordHash,
+    }))
+    t.mock.method(LoginOTP, 'findOne', () => createQuery({
+      _id: 'older-otp',
+      createdAt: new Date(Date.now() - 6 * 1000),
+      expiresAt: new Date(Date.now() + 4 * 60 * 1000),
+      consumedAt: null,
+    }))
+    t.mock.method(LoginOTP, 'deleteMany', async () => ({ deletedCount: 1 }))
+    const createMock = t.mock.method(LoginOTP, 'create', async (doc) => ({ _id: 'otp-new', ...doc }))
+
+    try {
+      const req = { body: { email: 'anika@university.edu', password: 'secret123' } }
+      const res = createMockResponse()
+
+      await loginUser(req, res)
+
+      assert.equal(res.statusCode, 200)
+      assert.equal(res.body.requiresOTP, true)
+      assert.equal(createMock.mock.callCount(), 1)
+      assert.equal(sentEmails.length, 1)
+    } finally {
+      resetEmailTransporter()
+    }
   })
 })
 
