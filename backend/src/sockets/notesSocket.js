@@ -1,133 +1,209 @@
-// In-memory room presence tracker for active note collaborators
+import mongoose from 'mongoose'
+import Membership from '../models/Membership.js'
+import Note from '../models/Note.js'
+import {
+  getCollaboratorColor,
+  isValidAwarenessUpdate,
+  isValidYjsState,
+} from '../services/collaborativeDocumentService.js'
+
 const noteCollaborators = new Map()
 
-const USER_COLORS = ['#9B7EDB', '#38BDF8', '#34D399', '#F472B6', '#FBBF24', '#A78BFA']
+const getRoomName = (noteId) => `note:${noteId}`
 
-const registerNotesSocket = (io, socket) => {
-  const getCollaboratorInfo = () => {
-    const userId = socket.user?.userId || socket.id
-    const userName = socket.user?.name || socket.handshake.auth?.userName || 'Student'
-    // Deterministic color assignment based on userId
-    const colorIndex = Math.abs(
-      userId.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0)
-    ) % USER_COLORS.length
+const getCollaboratorInfo = (socket, noteId) => {
+  const userId = socket.user?.userId || socket.id
+  const userName = socket.user?.name || 'Student'
+  const usedColors = Array.from(noteCollaborators.get(noteId)?.entries() || [])
+    .filter(([socketId]) => socketId !== socket.id)
+    .map(([, collaborator]) => collaborator.color)
 
-    return {
-      userId,
-      userName,
-      color: USER_COLORS[colorIndex],
-      cursor: null,
-      status: 'active',
-    }
+  return {
+    userId,
+    userName,
+    color: getCollaboratorColor(userId, usedColors),
+    cursor: null,
+    selection: null,
+    status: 'active',
+  }
+}
+
+const getNoteAccess = async (socket, noteId) => {
+  if (mongoose.connection.readyState !== 1 || !mongoose.isValidObjectId(noteId)) {
+    return process.env.NODE_ENV === 'production' ? null : { canView: true, canEdit: true }
   }
 
-  // 1. Join Note Session
-  socket.on('note:join', ({ noteId }) => {
-    const roomKey = `note:${noteId}`
-    socket.join(roomKey)
+  if (!mongoose.isValidObjectId(socket.user?.userId)) return null
+  const note = await Note.findById(noteId).select('groupId author permissions').lean()
+  if (!note) return null
 
-    if (!noteCollaborators.has(noteId)) {
-      noteCollaborators.set(noteId, new Map())
-    }
+  const membership = await Membership.findOne({
+    userId: socket.user.userId,
+    groupId: note.groupId,
+    status: 'active',
+  }).select('_id').lean()
+  if (!membership) return null
 
-    const room = noteCollaborators.get(noteId)
-    const userInfo = getCollaboratorInfo()
-    room.set(socket.id, userInfo)
+  const userId = String(socket.user.userId)
+  const ownerId = String(note.permissions?.owner || note.author || '')
+  const editors = (note.permissions?.editors || []).map(String)
+  const viewers = (note.permissions?.viewers || []).map(String)
+  const canEdit = userId === ownerId ||
+    editors.includes(userId) ||
+    (!viewers.includes(userId) && note.permissions?.defaultAccess === 'editor')
 
-    const activeList = Array.from(room.values())
-    io.to(roomKey).emit('note:presence_update', {
-      noteId,
-      collaborators: activeList,
+  return {
+    canView: canEdit || viewers.includes(userId) || note.permissions?.defaultAccess === 'viewer',
+    canEdit,
+  }
+}
+
+const broadcastPresence = (io, noteId) => {
+  const collaborators = Array.from(noteCollaborators.get(noteId)?.values() || [])
+  io.to(getRoomName(noteId)).emit('note:presence_update', { noteId, collaborators })
+}
+
+const leaveNote = (io, socket, noteId) => {
+  const key = String(noteId || '')
+  const awarenessClients = socket.data.noteAwarenessClients?.get(key)
+  if (awarenessClients?.size) {
+    socket.to(getRoomName(key)).emit('note:awareness_remove', {
+      noteId: key,
+      clientIds: Array.from(awarenessClients),
     })
-  })
+    socket.data.noteAwarenessClients.delete(key)
+  }
+  socket.leave(getRoomName(key))
+  socket.data.noteAccess?.delete(key)
+  const room = noteCollaborators.get(key)
+  if (!room) return
+  room.delete(socket.id)
+  if (room.size === 0) noteCollaborators.delete(key)
+  broadcastPresence(io, key)
+}
 
-  // 2. Leave Note Session
-  socket.on('note:leave', ({ noteId }) => {
-    const roomKey = `note:${noteId}`
-    socket.leave(roomKey)
+const registerNotesSocket = (io, socket) => {
+  socket.data.noteAccess = new Map()
+  socket.data.noteAwarenessClients = new Map()
 
-    if (noteCollaborators.has(noteId)) {
-      const room = noteCollaborators.get(noteId)
-      room.delete(socket.id)
-      const activeList = Array.from(room.values())
-      io.to(roomKey).emit('note:presence_update', {
-        noteId,
-        collaborators: activeList,
-      })
+  socket.on('note:join', async ({ noteId } = {}) => {
+    const key = String(noteId || '')
+    try {
+      const access = await getNoteAccess(socket, key)
+      if (!access?.canView) {
+        socket.emit('note:error', { noteId: key, message: 'You do not have access to this note' })
+        return
+      }
+
+      socket.data.noteAccess.set(key, access)
+      socket.join(getRoomName(key))
+      if (!noteCollaborators.has(key)) noteCollaborators.set(key, new Map())
+      noteCollaborators.get(key).set(socket.id, getCollaboratorInfo(socket, key))
+      broadcastPresence(io, key)
+      socket.to(getRoomName(key)).emit('note:awareness_sync_request', { noteId: key })
+    } catch (error) {
+      console.error('Note socket join error:', error)
+      socket.emit('note:error', { noteId: key, message: 'Unable to join this note' })
     }
   })
 
-  // 3. Live Synchronized Document Change
-  socket.on('note:change', ({ noteId, content, update, cursor }) => {
-    const roomKey = `note:${noteId}`
-    const userId = socket.user?.userId || socket.id
-    const userName = socket.user?.name || socket.handshake.auth?.userName || 'Student'
+  socket.on('note:leave', ({ noteId } = {}) => {
+    leaveNote(io, socket, noteId)
+  })
 
-    socket.to(roomKey).emit('note:remote_change', {
-      noteId,
+  socket.on('note:change', ({ noteId, content, update, cursor, title } = {}) => {
+    const key = String(noteId || '')
+    if (!socket.data.noteAccess.get(key)?.canEdit) return
+    if (
+      update !== undefined &&
+      (typeof update !== 'string' || update.length > 2 * 1024 * 1024 || !isValidYjsState(update))
+    ) {
+      return
+    }
+
+    socket.to(getRoomName(key)).emit('note:remote_change', {
+      noteId: key,
       content,
       update,
       cursor,
-      userId,
-      userName,
+      title,
+      userId: socket.user?.userId || socket.id,
+      userName: socket.user?.name || 'Student',
     })
   })
 
-  // 4. Live Cursor & Selection Movement
-  socket.on('note:cursor', ({ noteId, cursor, selection }) => {
-    const roomKey = `note:${noteId}`
-    const userId = socket.user?.userId || socket.id
-    const userName = socket.user?.name || socket.handshake.auth?.userName || 'Student'
+  socket.on('note:cursor', ({ noteId, cursor, selection } = {}) => {
+    const key = String(noteId || '')
+    if (!socket.data.noteAccess.has(key)) return
 
-    if (noteCollaborators.has(noteId)) {
-      const room = noteCollaborators.get(noteId)
-      const user = room.get(socket.id)
-      if (user) user.cursor = cursor
+    const collaborator = noteCollaborators.get(key)?.get(socket.id)
+    if (collaborator) {
+      collaborator.cursor = Number.isInteger(cursor) ? cursor : null
+      collaborator.selection = Number.isInteger(selection) ? selection : null
+    }
+    socket.to(getRoomName(key)).emit('note:cursor_update', {
+      noteId: key,
+      userId: socket.user?.userId || socket.id,
+      userName: socket.user?.name || 'Student',
+      cursor: Number.isInteger(cursor) ? cursor : null,
+      selection: Number.isInteger(selection) ? selection : null,
+    })
+  })
+
+  socket.on('note:awareness', ({ noteId, clientId, update } = {}) => {
+    const key = String(noteId || '')
+    if (
+      !socket.data.noteAccess.has(key) ||
+      !Number.isInteger(clientId) ||
+      !isValidAwarenessUpdate(update)
+    ) {
+      return
     }
 
-    socket.to(roomKey).emit('note:cursor_update', {
-      noteId,
-      userId,
-      userName,
-      cursor,
-      selection,
+    if (!socket.data.noteAwarenessClients.has(key)) {
+      socket.data.noteAwarenessClients.set(key, new Set())
+    }
+    socket.data.noteAwarenessClients.get(key).add(clientId)
+    socket.to(getRoomName(key)).emit('note:awareness_update', {
+      noteId: key,
+      update,
     })
   })
 
-  // 5. Live Note Comments
-  socket.on('note:comment_new', ({ noteId, comment }) => {
-    const roomKey = `note:${noteId}`
-    io.to(roomKey).emit('note:comment_broadcast', {
-      noteId,
-      comment,
-    })
+  socket.on('note:comment_new', ({ noteId, comment } = {}) => {
+    const key = String(noteId || '')
+    if (!socket.data.noteAccess.has(key)) return
+    io.to(getRoomName(key)).emit('note:comment_broadcast', { noteId: key, comment })
   })
 
-  // 6. Live Note Version & Rollback Notifications
-  socket.on('note:version_update', ({ noteId, action, version, content }) => {
-    const roomKey = `note:${noteId}`
-    io.to(roomKey).emit('note:version_synced', {
-      noteId,
+  socket.on('note:version_update', ({
+    noteId,
+    action,
+    version,
+    content,
+    yjsState,
+    title,
+    editorFormatVersion,
+  } = {}) => {
+    const key = String(noteId || '')
+    if (!socket.data.noteAccess.get(key)?.canEdit) return
+    if (yjsState !== null && yjsState !== undefined && !isValidYjsState(yjsState)) return
+    io.to(getRoomName(key)).emit('note:version_synced', {
+      noteId: key,
       action,
       version,
       content,
-      modifiedByName: socket.user?.name || socket.handshake.auth?.userName || 'Student',
+      yjsState,
+      title,
+      editorFormatVersion,
+      modifiedByName: socket.user?.name || 'Student',
     })
   })
 
-  // 7. Disconnect Cleanup
-  socket.on('disconnect', () => {
-    noteCollaborators.forEach((room, noteId) => {
-      if (room.has(socket.id)) {
-        room.delete(socket.id)
-        const roomKey = `note:${noteId}`
-        const activeList = Array.from(room.values())
-        io.to(roomKey).emit('note:presence_update', {
-          noteId,
-          collaborators: activeList,
-        })
-      }
-    })
+  socket.on('disconnecting', () => {
+    for (const noteId of socket.data.noteAccess.keys()) {
+      leaveNote(io, socket, noteId)
+    }
   })
 }
 

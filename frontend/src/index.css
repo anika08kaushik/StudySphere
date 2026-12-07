@@ -51,6 +51,93 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+.tiptap-editor .tiptap {
+  min-height: 20rem;
+  outline: none;
+}
+
+.tiptap-editor .tiptap > * + * {
+  margin-top: 0.75em;
+}
+
+.tiptap-editor .tiptap h1,
+.tiptap-editor .tiptap h2,
+.tiptap-editor .tiptap h3 {
+  color: #493a63;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.tiptap-editor .tiptap h1 {
+  font-size: 1.5rem;
+}
+
+.tiptap-editor .tiptap h2 {
+  font-size: 1.25rem;
+}
+
+.tiptap-editor .tiptap p {
+  min-height: 1.25rem;
+}
+
+.tiptap-editor .tiptap ul,
+.tiptap-editor .tiptap ol {
+  padding-left: 1.5rem;
+}
+
+.tiptap-editor .tiptap ul {
+  list-style: disc;
+}
+
+.tiptap-editor .tiptap ol {
+  list-style: decimal;
+}
+
+.tiptap-editor .tiptap li > p {
+  margin: 0;
+}
+
+.tiptap-editor .tiptap blockquote {
+  border-left: 3px solid #9b7edb;
+  padding-left: 1rem;
+  color: #776b88;
+}
+
+.tiptap-editor .tiptap pre {
+  overflow-x: auto;
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+  background: #f3ecfe;
+}
+
+.collaboration-carets__caret {
+  border-left: 2px solid;
+  border-right: 2px solid;
+  margin-left: -1px;
+  margin-right: -1px;
+  pointer-events: none;
+  position: relative;
+}
+
+.collaboration-carets__label {
+  border-radius: 0.25rem 0.25rem 0.25rem 0;
+  color: #fff;
+  font-size: 0.7rem;
+  font-style: normal;
+  font-weight: 700;
+  left: -1px;
+  line-height: 1.2;
+  padding: 0.15rem 0.35rem;
+  position: absolute;
+  top: -1.5em;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.collaboration-carets__selection {
+  border-radius: 0.15rem;
+}
+
 #root {
   min-height: 100vh;
   background-color: #f8f5ff;

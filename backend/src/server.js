@@ -9,6 +9,7 @@ import fileRoutes from './routes/fileRoutes.js'
 import socketAuthMiddleware from './middleware/socketAuthMiddleware.js'
 import registerChatSocket from './sockets/chatSocket.js'
 import registerNotesSocket from './sockets/notesSocket.js'
+import registerResourceDocumentSocket from './sockets/resourceDocumentSocket.js'
 import registerFocusSocket from './sockets/focusSocket.js'
 import messageRoutes from './routes/messageRoutes.js'
 import noteRoutes from './routes/noteRoutes.js'
@@ -86,6 +87,7 @@ io.on('connection', (socket) => {
   // Register real-time communication modules
   registerChatSocket(io, socket)
   registerNotesSocket(io, socket)
+  registerResourceDocumentSocket(io, socket)
   registerFocusSocket(io, socket)
 
   socket.on('disconnect', () => {

@@ -16,6 +16,8 @@ Error responses use `{ success: false, message }`.
 | 403 | Not Authorized |
 | 404 | Not Found |
 | 409 | Conflict |
+| 413 | Content Too Large |
+| 415 | Unsupported Media Type |
 | 500 | Server Error |
 
 `401` means the caller is not authenticated. `403` means the authenticated caller lacks permission.
@@ -67,6 +69,21 @@ Detailed specification for Focus Rooms, persistent timers, 365-day heatmaps, Cal
 - `/api/calendar/events` (GET, POST, PATCH, DELETE): Manage persistent calendar events with custom emoji tags.
 - `/api/private-chat/requests` (POST, GET): Real-time peer connection invites in focus rooms.
 - `/api/private-chat/dm/:peerId/messages` (GET, POST): Direct messaging between study peers.
+
+## Collaborative documents
+
+Notes are available to active group members through `GET /api/groups/:groupId/notes` and `GET /api/notes/:noteId`. `PUT /api/notes/:noteId` saves note content and its Yjs state; the server merges concurrent Yjs states before saving.
+
+Resource Locker editing is available for `.txt`, `.md`, and `.markdown` files:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/files/:id/document?groupId=:groupId` | Load editable text and the current Yjs state |
+| `PUT` | `/api/files/:id/document?groupId=:groupId` | Merge and autosave a Yjs state as the resource file's new contents |
+
+These endpoints require an authenticated active group member with view access to the file. Other file types remain preview/download-only; editable documents are limited to 1 MiB.
+
+Authenticated Socket.IO collaborators use `note:join`, `note:change`, and the `note:awareness*` events for notes, and `resource-doc:join`, `resource-doc:update`, and the `resource-doc:awareness*` events for resource files. Awareness carries TipTap cursor and selection state; updates are synchronized only within the authorized document room, and stale states are removed when a collaborator leaves.
 
 ## Local setup and seed data
 
