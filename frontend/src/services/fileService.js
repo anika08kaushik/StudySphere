@@ -28,6 +28,16 @@ const fileService = {
   getFileMeta: (id, groupId) =>
     api.get(`/files/${id}`, { params: { groupId }, responseType: 'blob' }),
 
+  getEditableDocument: (id, groupId) =>
+    api.get(`/files/${id}/document`, { params: { groupId } }),
+
+  saveEditableDocument: (id, groupId, yjsState, content, options = {}) =>
+    api.put(
+      `/files/${id}/document`,
+      { yjsState, content, ...options },
+      { params: { groupId } }
+    ),
+
   downloadFile: (id, groupId) =>
     api.get(`/files/${id}`, {
       params: { groupId, download: true },

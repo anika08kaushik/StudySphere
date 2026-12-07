@@ -3,6 +3,8 @@ import {
   uploadFile,
   getGroupFiles,
   getFileById,
+  getCollaborativeDocument,
+  updateCollaborativeDocument,
   deleteFile,
   createFolder,
   getGroupFolders,
@@ -72,6 +74,20 @@ router.delete(
 );
 
 // Generic file routes
+router.get(
+  "/:id/document",
+  authenticate,
+  authorizeGroup,
+  getCollaborativeDocument
+);
+
+router.put(
+  "/:id/document",
+  authenticate,
+  authorizeGroup,
+  updateCollaborativeDocument
+);
+
 router.get(
   "/:id",
   authenticate,

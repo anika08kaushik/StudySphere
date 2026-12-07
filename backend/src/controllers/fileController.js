@@ -5,9 +5,16 @@ import AuditLog from "../models/AuditLog.js";
 import storageService from "../services/storageService.js";
 import validateFile from "../services/fileValidationService.js";
 import generateStorageKey from "../services/storageKeyService.js";
+import {
+  isEditableTextFile,
+  isValidYjsState,
+  mergeDocumentState,
+  withDocumentLock,
+} from "../services/collaborativeDocumentService.js";
 import { createNotification } from "../services/notificationService.js";
 
 const getAuthorizedGroupId = (request) => request.authorizedGroupId;
+const MAX_EDITABLE_DOCUMENT_SIZE = 1024 * 1024;
 
 const findAuthorizedFile = async (request) => {
   const file = await File.findById(request.params.id);
@@ -241,6 +248,293 @@ export const getFileById = async (request, response) => {
     });
   }
 };
+
+const getCollaborativeDocumentOperation = async (request, response) => {
+  try {
+    const file = await findAuthorizedFile(request);
+    if (!file) {
+      return response.status(404).json({
+        success: false,
+        message: "File not found in the authorized group",
+      });
+    }
+    if (!canPerformFileAction(request, file, "view")) {
+      return response.status(403).json({
+        success: false,
+        message: "You do not have permission to edit this resource",
+      });
+    }
+    if (!isEditableTextFile(file)) {
+      return response.status(415).json({
+        success: false,
+        message: "Only plain-text and Markdown resources can be edited",
+      });
+    }
+    if (file.size > MAX_EDITABLE_DOCUMENT_SIZE) {
+      return response.status(413).json({
+        success: false,
+        message: "This resource is too large to edit in the browser",
+      });
+    }
+
+    let content
+    if (file.editorFormatVersion >= 2) {
+      if (!file.storageKey) {
+        return response.status(404).json({
+          success: false,
+          message: "File storage location not found",
+        });
+      }
+      const storedFile = await storageService.getFile(file.storageKey);
+      if (!storedFile?.Body) {
+        return response.status(404).json({
+          success: false,
+          message: "File could not be retrieved from storage",
+        });
+      }
+      content = await storedFile.Body.transformToString();
+    } else if (file.yjsState?.length) {
+      content = mergeDocumentState(file.yjsState).content;
+    } else {
+      if (!file.storageKey) {
+        return response.status(404).json({
+          success: false,
+          message: "File storage location not found",
+        });
+      }
+      const storedFile = await storageService.getFile(file.storageKey);
+      if (!storedFile?.Body) {
+        return response.status(404).json({
+          success: false,
+          message: "File could not be retrieved from storage",
+        });
+      }
+      content = await storedFile.Body.transformToString();
+    }
+
+    if (Buffer.byteLength(content, "utf8") > MAX_EDITABLE_DOCUMENT_SIZE) {
+      return response.status(413).json({
+        success: false,
+        message: "This resource is too large to edit in the browser",
+      });
+    }
+
+    if (!file.yjsState?.length) {
+      const initialized = mergeDocumentState(null, null, content);
+      file.yjsState = initialized.state;
+      await file.save();
+    }
+
+    return response.status(200).json({
+      success: true,
+      data: {
+        content,
+        yjsState: file.yjsState.toString("base64"),
+        editorFormatVersion: file.editorFormatVersion,
+      },
+    });
+  } catch (error) {
+    console.error("Get collaborative document error:", error);
+    return response.status(500).json({
+      success: false,
+      message: error.message || "Failed to retrieve editable document",
+    });
+  }
+};
+
+export const getCollaborativeDocument = (request, response) =>
+  withDocumentLock(`file:${request.params.id}`, () =>
+    getCollaborativeDocumentOperation(request, response)
+  );
+
+const updateCollaborativeDocumentOperation = async (request, response) => {
+  try {
+    const file = await findAuthorizedFile(request);
+    if (!file) {
+      return response.status(404).json({
+        success: false,
+        message: "File not found in the authorized group",
+      });
+    }
+    if (!canPerformFileAction(request, file, "view")) {
+      return response.status(403).json({
+        success: false,
+        message: "You do not have permission to edit this resource",
+      });
+    }
+    if (!isEditableTextFile(file)) {
+      return response.status(415).json({
+        success: false,
+        message: "Only plain-text and Markdown resources can be edited",
+      });
+    }
+
+    const {
+      content,
+      editorFormatVersion,
+      migrateEditor = false,
+      yjsState,
+    } = request.body || {};
+    if (
+      typeof yjsState !== "string" ||
+      yjsState.length > MAX_EDITABLE_DOCUMENT_SIZE * 2 ||
+      !isValidYjsState(yjsState)
+    ) {
+      return response.status(400).json({
+        success: false,
+        message: "A valid collaborative document state is required",
+      });
+    }
+
+    if (migrateEditor === true && editorFormatVersion === 2) {
+      if (file.editorFormatVersion >= 2) {
+        return response.status(200).json({
+          success: true,
+          data: {
+            content: "",
+            yjsState: file.yjsState?.toString("base64") || "",
+            editorFormatVersion: file.editorFormatVersion,
+            version: file.version,
+          },
+        });
+      }
+      if (typeof content !== "string") {
+        return response.status(400).json({
+          success: false,
+          message: "Markdown content is required to initialize the rich-text editor",
+        });
+      }
+
+      const contents = Buffer.from(content, "utf8");
+      if (contents.length > MAX_EDITABLE_DOCUMENT_SIZE) {
+        return response.status(413).json({
+          success: false,
+          message: "This resource exceeds the maximum editable size",
+        });
+      }
+      if (!file.storageKey) {
+        return response.status(404).json({
+          success: false,
+          message: "File storage location not found",
+        });
+      }
+
+      await storageService.uploadFile(
+        { buffer: contents, mimetype: file.mimeType, size: contents.length },
+        file.storageKey,
+      );
+      file.size = contents.length;
+      file.yjsState = Buffer.from(yjsState, "base64");
+      file.editorFormatVersion = 2;
+      file.version += 1;
+      file.versionHistory.push({
+        version: file.version,
+        uploadedBy: request.user.userId || request.user.id,
+        changeType: "update",
+        comment: "Initialized collaborative rich-text editing",
+      });
+      await file.save();
+
+      return response.status(200).json({
+        success: true,
+        data: {
+          content,
+          yjsState: file.yjsState.toString("base64"),
+          editorFormatVersion: file.editorFormatVersion,
+          version: file.version,
+        },
+      });
+    }
+
+    const merged = mergeDocumentState(file.yjsState, yjsState);
+    const documentContent = file.editorFormatVersion >= 2
+      ? content
+      : merged.content;
+    if (file.editorFormatVersion >= 2 && typeof documentContent !== "string") {
+      return response.status(400).json({
+        success: false,
+        message: "Markdown content is required to save this rich-text document",
+      });
+    }
+    const contents = Buffer.from(documentContent, "utf8");
+    if (contents.length > MAX_EDITABLE_DOCUMENT_SIZE) {
+      return response.status(413).json({
+        success: false,
+        message: "This resource exceeds the maximum editable size",
+      });
+    }
+    if (!file.storageKey) {
+      return response.status(404).json({
+        success: false,
+        message: "File storage location not found",
+      });
+    }
+
+    let storedContents
+    if (file.editorFormatVersion >= 2 || !file.yjsState?.length) {
+      const storedFile = await storageService.getFile(file.storageKey)
+      if (!storedFile?.Body) {
+        return response.status(404).json({
+          success: false,
+          message: "File could not be retrieved from storage",
+        });
+      }
+      storedContents = await storedFile.Body.transformToString()
+    } else {
+      storedContents = mergeDocumentState(file.yjsState).content
+    }
+    const contentChanged = storedContents !== documentContent;
+
+    if (contentChanged) {
+      await storageService.uploadFile(
+        { buffer: contents, mimetype: file.mimeType, size: contents.length },
+        file.storageKey,
+      );
+      file.size = contents.length;
+      file.version += 1;
+      file.versionHistory.push({
+        version: file.version,
+        uploadedBy: request.user.userId || request.user.id,
+        changeType: "update",
+        comment: "Collaborative document edit",
+      });
+    }
+
+    file.yjsState = merged.state;
+    await file.save();
+    if (contentChanged) {
+      await recordAudit(
+        request,
+        "file_update",
+        "file",
+        file._id,
+        file.groupId,
+        `Collaborative edit saved: ${file.originalName}`,
+      );
+    }
+
+    return response.status(200).json({
+      success: true,
+      data: {
+        content: documentContent,
+        yjsState: merged.state.toString("base64"),
+        editorFormatVersion: file.editorFormatVersion,
+        version: file.version,
+      },
+    });
+  } catch (error) {
+    console.error("Update collaborative document error:", error);
+    return response.status(500).json({
+      success: false,
+      message: error.message || "Failed to save collaborative document",
+    });
+  }
+};
+
+export const updateCollaborativeDocument = (request, response) =>
+  withDocumentLock(`file:${request.params.id}`, () =>
+    updateCollaborativeDocumentOperation(request, response)
+  );
 
 export const deleteFile = async (request, response) => {
   try {

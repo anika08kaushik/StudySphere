@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import fileService from '../../services/fileService'
 import groupService from '../../services/groupService'
+import CollaborativeDocumentEditor from '../../components/CollaborativeDocumentEditor'
 
 const FILE_ICONS = {
   pdf: { icon: '📄', bg: 'bg-rose-50', text: 'text-rose-600', border: 'border-rose-200' },
@@ -32,6 +33,10 @@ const describeRequestError = async (label, error) => {
   return `${label}${status ? ` (HTTP ${status})` : ''}: ${message}`
 }
 
+const isEditableTextResource = (file) =>
+  /\.(md|markdown|txt)$/i.test(file?.originalName || file?.name || '') ||
+  ['text/markdown', 'text/x-markdown'].includes(file?.mimeType)
+
 export default function ResourceLocker({ groupId }) {
   const [availableGroups, setAvailableGroups] = useState([])
   const [selectedGroupId, setSelectedGroupId] = useState(groupId || '')
@@ -48,6 +53,7 @@ export default function ResourceLocker({ groupId }) {
   const [previewFile, setPreviewFile] = useState(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
+  const [editingDocument, setEditingDocument] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
 
@@ -181,6 +187,7 @@ export default function ResourceLocker({ groupId }) {
   }
 
   const handlePreviewFile = async (file) => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl)
     setPreviewFile(file)
     setPreviewUrl('')
     setPreviewLoading(true)
@@ -213,6 +220,7 @@ export default function ResourceLocker({ groupId }) {
     if (previewUrl) URL.revokeObjectURL(previewUrl)
     setPreviewFile(null)
     setPreviewUrl('')
+    setEditingDocument(false)
   }
 
   const filteredFiles = (searchResults ?? fileList).filter((f) => {
@@ -445,7 +453,18 @@ export default function ResourceLocker({ groupId }) {
       {/* File Preview Modal */}
       {previewFile && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 pb-24 md:pb-4 bg-[#493A63]/30 backdrop-blur-sm">
-          <div className="card-soft p-6 bg-white border-[#E8E0F2] max-w-lg w-full max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl">
+          <div className={`card-soft p-6 bg-white border-[#E8E0F2] ${editingDocument ? 'max-w-5xl' : 'max-w-lg'} w-full max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl`}>
+            {editingDocument ? (
+              <CollaborativeDocumentEditor
+                file={previewFile}
+                groupId={activeGroupId}
+                onClose={() => {
+                  setEditingDocument(false)
+                  handlePreviewFile(previewFile)
+                }}
+              />
+            ) : (
+              <>
             <div className="flex items-center justify-between pb-3 border-b border-[#E8E0F2]">
               <div className="flex items-center gap-2">
                 <span>📄</span>
@@ -475,6 +494,15 @@ export default function ResourceLocker({ groupId }) {
             </div>
 
             <div className="flex items-center justify-end gap-2">
+              {isEditableTextResource(previewFile) && (
+                <button
+                  onClick={() => setEditingDocument(true)}
+                  disabled={previewLoading || !previewUrl}
+                  className="px-5 py-2 rounded-xl border border-[#9B7EDB] text-[#493A63] font-bold text-xs disabled:opacity-50"
+                >
+                  Edit collaboratively
+                </button>
+              )}
               <button
                 onClick={closePreview}
                 className="px-5 py-2 rounded-xl bg-[#9B7EDB] text-white font-bold text-xs shadow-xs"
@@ -482,6 +510,8 @@ export default function ResourceLocker({ groupId }) {
                 Close Preview
               </button>
             </div>
+              </>
+            )}
           </div>
         </div>
       )}

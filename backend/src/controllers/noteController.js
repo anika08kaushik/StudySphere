@@ -4,6 +4,11 @@ import Membership from '../models/Membership.js'
 import User from '../models/User.js'
 import { createNotification } from '../services/notificationService.js'
 import { createActivity } from '../services/activityService.js'
+import {
+  isValidYjsState,
+  mergeDocumentState,
+  withDocumentLock,
+} from '../services/collaborativeDocumentService.js'
 
 // In-memory fallback store for notes when MongoDB is offline or using mock IDs
 const devNotesStore = new Map()
@@ -33,6 +38,7 @@ Output dimension = ((W - K + 2P) / S) + 1
 - S: Stride`,
     author: 'u1',
     authorName: 'You',
+    editorFormatVersion: 1,
     permissions: {
       owner: 'u1',
       editors: ['u2', 'u3'],
@@ -115,9 +121,26 @@ const checkNotePermission = (note, userId, action = 'edit') => {
   // Edit action
   const editors = (note.permissions?.editors || []).map(String)
   if (editors.includes(uid)) return true
+  const viewers = (note.permissions?.viewers || []).map(String)
+  if (viewers.includes(uid)) return false
   if (note.permissions?.defaultAccess === 'editor') return true
 
   return false
+}
+
+const isActiveGroupMember = async (groupId, userId) => {
+  if (!mongoose.isValidObjectId(groupId) || !mongoose.isValidObjectId(userId)) return false
+  return Boolean(await Membership.exists({
+    groupId,
+    userId,
+    status: 'active',
+  }))
+}
+
+const serializeNote = (note) => {
+  const data = typeof note.toObject === 'function' ? note.toObject() : { ...note }
+  data.yjsState = note.yjsState?.length ? note.yjsState.toString('base64') : ''
+  return data
 }
 
 export const getNotes = async (request, response) => {
@@ -132,6 +155,10 @@ export const getNotes = async (request, response) => {
         (n) => String(n.groupId) === stringGroupId
       )
       return response.status(200).json({ success: true, data: list })
+    }
+
+    if (!await isActiveGroupMember(stringGroupId, request.user?.userId)) {
+      return response.status(403).json({ success: false, message: 'You must be an active group member to view notes' })
     }
 
     let notes = await Note.find({ groupId: stringGroupId })
@@ -187,7 +214,7 @@ Output dimension = ((W - K + 2P) / S) + 1
   }
 }
 
-export const getNoteById = async (request, response) => {
+const getNoteByIdOperation = async (request, response) => {
   try {
     const { noteId } = request.params
     const isDbReady = mongoose.connection.readyState === 1 && mongoose.isValidObjectId(noteId)
@@ -195,7 +222,10 @@ export const getNoteById = async (request, response) => {
     if (!isDbReady) {
       if (!devNotesStore.has(noteId)) seedDevNotes()
       const note = devNotesStore.get(noteId) || Array.from(devNotesStore.values())[0]
-      return response.status(200).json({ success: true, data: note })
+      if (!note.yjsState?.length) {
+        note.yjsState = mergeDocumentState(null, null, note.content || '').state
+      }
+      return response.status(200).json({ success: true, data: serializeNote(note) })
     }
 
     const note = await Note.findById(noteId)
@@ -203,12 +233,26 @@ export const getNoteById = async (request, response) => {
       return response.status(404).json({ success: false, message: 'Note not found' })
     }
 
-    response.status(200).json({ success: true, data: note })
+    if (!await isActiveGroupMember(note.groupId, request.user?.userId)) {
+      return response.status(403).json({ success: false, message: 'You must be an active group member to view this note' })
+    }
+
+    if (!note.yjsState?.length) {
+      note.yjsState = mergeDocumentState(null, null, note.content || '').state
+      await note.save()
+    }
+
+    response.status(200).json({ success: true, data: serializeNote(note) })
   } catch (error) {
     console.error('Get note error:', error)
     response.status(500).json({ success: false, message: 'Failed to fetch note' })
   }
 }
+
+export const getNoteById = (request, response) =>
+  withDocumentLock(`note:${request.params.noteId}`, () =>
+    getNoteByIdOperation(request, response)
+  )
 
 export const createNote = async (request, response) => {
   try {
@@ -309,11 +353,28 @@ export const createNote = async (request, response) => {
   }
 }
 
-export const updateNote = async (request, response) => {
+const updateNoteOperation = async (request, response) => {
   try {
     const { noteId } = request.params
-    const { title, content } = request.body
+    const {
+      title,
+      content,
+      yjsState,
+      editorFormatVersion,
+      migrateEditor = false,
+    } = request.body
     const userId = request.user?.userId || 'u1'
+
+    if (
+      migrateEditor === true &&
+      (
+        editorFormatVersion !== 2 ||
+        typeof content !== 'string' ||
+        !isValidYjsState(yjsState)
+      )
+    ) {
+      return response.status(400).json({ success: false, message: 'A valid rich-text document state is required' })
+    }
 
     const isDbReady = mongoose.connection.readyState === 1 && mongoose.isValidObjectId(noteId)
 
@@ -325,32 +386,95 @@ export const updateNote = async (request, response) => {
         return response.status(403).json({ success: false, message: 'You only have view access for this note' })
       }
 
-      if (title !== undefined) note.title = title.trim()
-      if (content !== undefined) note.content = content
+      if (migrateEditor === true && editorFormatVersion === 2) {
+        if (note.editorFormatVersion >= 2) {
+          return response.status(200).json({ success: true, data: serializeNote(note) })
+        }
+        if (typeof content !== 'string') {
+          return response.status(400).json({ success: false, message: 'Markdown content is required to initialize the rich-text editor' })
+        }
+        note.yjsState = Buffer.from(yjsState, 'base64')
+        note.editorFormatVersion = 2
+        note.content = content
+      } else if (migrateEditor === true) {
+        return response.status(400).json({ success: false, message: 'A supported editor format version is required' })
+      } else if (title !== undefined) {
+        note.title = title.trim()
+      }
+
+      if (migrateEditor !== true && yjsState !== undefined) {
+        if (!isValidYjsState(yjsState)) {
+          return response.status(400).json({ success: false, message: 'A valid collaborative document state is required' })
+        }
+        const merged = mergeDocumentState(note.yjsState, yjsState, note.content || '')
+        note.content = note.editorFormatVersion >= 2 && typeof content === 'string'
+          ? content
+          : merged.content
+        note.yjsState = merged.state
+      } else if (migrateEditor !== true && content !== undefined) {
+        note.content = content
+        note.yjsState = null
+      }
       note.lastModifiedBy = userId
       note.updatedAt = new Date().toISOString()
 
-      return response.status(200).json({ success: true, data: note })
+      return response.status(200).json({ success: true, data: serializeNote(note) })
     }
 
     const note = await Note.findById(noteId)
     if (!note) return response.status(404).json({ success: false, message: 'Note not found' })
 
+    if (!await isActiveGroupMember(note.groupId, userId)) {
+      return response.status(403).json({ success: false, message: 'You must be an active group member to edit this note' })
+    }
+
     if (!checkNotePermission(note, userId, 'edit')) {
       return response.status(403).json({ success: false, message: 'You only have view access for this note' })
     }
 
-    if (title !== undefined) note.title = title.trim()
-    if (content !== undefined) note.content = content
+    if (migrateEditor === true && editorFormatVersion === 2) {
+      if (note.editorFormatVersion >= 2) {
+        return response.status(200).json({ success: true, data: serializeNote(note) })
+      }
+      if (typeof content !== 'string') {
+        return response.status(400).json({ success: false, message: 'Markdown content is required to initialize the rich-text editor' })
+      }
+      note.yjsState = Buffer.from(yjsState, 'base64')
+      note.editorFormatVersion = 2
+      note.content = content
+    } else if (migrateEditor === true) {
+      return response.status(400).json({ success: false, message: 'A supported editor format version is required' })
+    } else if (title !== undefined) {
+      note.title = title.trim()
+    }
+
+    if (migrateEditor !== true && yjsState !== undefined) {
+      if (!isValidYjsState(yjsState)) {
+        return response.status(400).json({ success: false, message: 'A valid collaborative document state is required' })
+      }
+      const merged = mergeDocumentState(note.yjsState, yjsState, note.content || '')
+      note.content = note.editorFormatVersion >= 2 && typeof content === 'string'
+        ? content
+        : merged.content
+      note.yjsState = merged.state
+    } else if (migrateEditor !== true && content !== undefined) {
+      note.content = content
+      note.yjsState = null
+    }
     note.lastModifiedBy = userId
     await note.save()
 
-    response.status(200).json({ success: true, data: note })
+    response.status(200).json({ success: true, data: serializeNote(note) })
   } catch (error) {
     console.error('Update note error:', error)
     response.status(500).json({ success: false, message: 'Failed to update note' })
   }
 }
+
+export const updateNote = (request, response) =>
+  withDocumentLock(`note:${request.params.noteId}`, () =>
+    updateNoteOperation(request, response)
+  )
 
 export const createNoteVersion = async (request, response) => {
   try {
@@ -370,6 +494,8 @@ export const createNoteVersion = async (request, response) => {
         version: `v1.${note.versions.length}`,
         title: note.title,
         content: note.content,
+        yjsState: note.yjsState,
+        editorFormatVersion: note.editorFormatVersion || 1,
         summary: summary || `Snapshot by ${userName}`,
         modifiedByName: userName,
         createdAt: new Date().toISOString(),
@@ -386,6 +512,8 @@ export const createNoteVersion = async (request, response) => {
       version: versionStr,
       title: note.title,
       content: note.content,
+      yjsState: note.yjsState,
+      editorFormatVersion: note.editorFormatVersion,
       summary: summary || `Snapshot by ${userName}`,
       modifiedBy: userId,
       modifiedByName: userName,
@@ -399,7 +527,7 @@ export const createNoteVersion = async (request, response) => {
   }
 }
 
-export const rollbackNoteVersion = async (request, response) => {
+const rollbackNoteVersionOperation = async (request, response) => {
   try {
     const { noteId } = request.params
     const { versionId } = request.body
@@ -426,12 +554,15 @@ export const rollbackNoteVersion = async (request, response) => {
 
       note.title = targetVersion.title
       note.content = targetVersion.content
+      note.yjsState = targetVersion.yjsState ||
+        mergeDocumentState(null, null, targetVersion.content).state
+      note.editorFormatVersion = targetVersion.editorFormatVersion || 1
       note.updatedAt = new Date().toISOString()
 
       return response.status(200).json({
         success: true,
         message: `Restored to ${targetVersion.version}`,
-        data: note,
+        data: serializeNote(note),
       })
     }
 
@@ -449,19 +580,27 @@ export const rollbackNoteVersion = async (request, response) => {
 
     note.title = targetVersion.title
     note.content = targetVersion.content
+    note.yjsState = targetVersion.yjsState ||
+      mergeDocumentState(null, null, targetVersion.content).state
+    note.editorFormatVersion = targetVersion.editorFormatVersion || 1
     note.lastModifiedBy = userId
     await note.save()
 
     response.status(200).json({
       success: true,
       message: `Restored to ${targetVersion.version}`,
-      data: note,
+      data: serializeNote(note),
     })
   } catch (error) {
     console.error('Rollback error:', error)
     response.status(500).json({ success: false, message: 'Failed to rollback note' })
   }
 }
+
+export const rollbackNoteVersion = (request, response) =>
+  withDocumentLock(`note:${request.params.noteId}`, () =>
+    rollbackNoteVersionOperation(request, response)
+  )
 
 export const addNoteComment = async (request, response) => {
   try {
