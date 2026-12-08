@@ -12,6 +12,7 @@ import Membership from '../src/models/Membership.js'
 import Notification from '../src/models/Notification.js'
 import StudyGroup from '../src/models/StudyGroup.js'
 import User from '../src/models/User.js'
+import { connectTestDatabase, dropTestDatabase } from './helpers/connectTestDatabase.js'
 import fileRoutes from '../src/routes/fileRoutes.js'
 import storageService from '../src/services/storageService.js'
 
@@ -266,12 +267,10 @@ test('group authorization rejects missing IDs and records the authorized databas
   }
 })
 
-test('resource workflow persists against an isolated local MongoDB with seeded memberships', async (t) => {
-  const mongoUri = `mongodb://127.0.0.1:27017/studysphere_resource_test_${process.pid}_${Date.now()}`
+test('resource workflow persists against an isolated local MongoDB with fixture memberships', async (t) => {
   const previousSecret = process.env.JWT_SECRET
   const testSecret = `resource-db-test-${process.pid}-${Date.now()}`
   process.env.JWT_SECRET = testSecret
-  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 2000 })
 
   const uploadedObjects = []
   const deletedObjects = []
@@ -297,15 +296,22 @@ test('resource workflow persists against an isolated local MongoDB with seeded m
   const server = http.createServer(app)
 
   t.after(async () => {
-    await new Promise((resolve) => server.close(resolve))
-    await mongoose.connection.dropDatabase()
-    await mongoose.disconnect()
-    storageService.uploadFile = originalStorage.uploadFile
-    storageService.getFile = originalStorage.getFile
-    storageService.deleteFile = originalStorage.deleteFile
-    if (previousSecret === undefined) delete process.env.JWT_SECRET
-    else process.env.JWT_SECRET = previousSecret
+    try {
+      if (server.listening) await new Promise((resolve) => server.close(resolve))
+    } finally {
+      try {
+        await dropTestDatabase()
+      } finally {
+        storageService.uploadFile = originalStorage.uploadFile
+        storageService.getFile = originalStorage.getFile
+        storageService.deleteFile = originalStorage.deleteFile
+        if (previousSecret === undefined) delete process.env.JWT_SECRET
+        else process.env.JWT_SECRET = previousSecret
+      }
+    }
   })
+
+  await connectTestDatabase('resource-library')
 
   const member = await User.create({
     name: 'Resource Test Member',

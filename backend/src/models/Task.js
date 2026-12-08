@@ -29,6 +29,12 @@ const taskSchema = new mongoose.Schema(
       default: '',
     },
 
+    subject: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
     groupId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'StudyGroup',
@@ -51,6 +57,17 @@ const taskSchema = new mongoose.Schema(
       type: String,
       enum: ['TODO', 'IN_PROGRESS', 'REVIEW', 'COMPLETED'],
       default: 'TODO',
+    },
+
+    completedAt: {
+      type: Date,
+      default: null,
+    },
+
+    completedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     },
 
     priority: {
@@ -78,5 +95,8 @@ const taskSchema = new mongoose.Schema(
     timestamps: true,
   }
 )
+
+taskSchema.index({ groupId: 1, status: 1 })
+taskSchema.index({ groupId: 1, completedAt: 1 })
 
 export default mongoose.model('Task', taskSchema)

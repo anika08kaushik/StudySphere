@@ -5,7 +5,6 @@ import http from 'node:http'
 import express from 'express'
 import cors from 'cors'
 import jwt from 'jsonwebtoken'
-import mongoose from 'mongoose'
 import { Server } from 'socket.io'
 import { io as Client } from 'socket.io-client'
 
@@ -14,8 +13,7 @@ import authenticate from '../src/middleware/authMiddleware.js'
 import privateChatRoutes from '../src/routes/privateChatRoutes.js'
 import { setPrivateChatIo } from '../src/services/privateChatService.js'
 import User from '../src/models/User.js'
-import ChatRequest from '../src/models/ChatRequest.js'
-import DirectMessage from '../src/models/DirectMessage.js'
+import { connectTestDatabase, dropTestDatabase } from './helpers/connectTestDatabase.js'
 
 const JWT_SECRET = process.env.JWT_SECRET
 
@@ -30,24 +28,37 @@ test('Phase 9: chat requests, live notifications and persisted DMs', async (t) =
   let userOut
   let tokens
   let sockets
+  let cleanupPromise
 
-  // ---- Setup (inline so tokens exist before the subtests below) ----
-  if (mongoose.connection.readyState !== 1) {
-    await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/studysphere')
+  const cleanup = () => {
+    if (!cleanupPromise) {
+      cleanupPromise = (async () => {
+        Object.values(sockets || {}).forEach((socket) => socket?.disconnect())
+        setPrivateChatIo(null)
+        try {
+          if (ioServer) {
+            await new Promise((resolve) => ioServer.close(resolve))
+          } else if (httpServer?.listening) {
+            await new Promise((resolve) => httpServer.close(resolve))
+          }
+        } finally {
+          await dropTestDatabase()
+        }
+      })()
+    }
+    return cleanupPromise
   }
 
-  // Clean any leftovers from previous runs
-  await ChatRequest.deleteMany({})
-  await DirectMessage.deleteMany({})
+  t.after(cleanup)
 
-  userA = await User.findOne({ email: 'leader@test.com' })
-  userB = await User.findOne({ email: 'student1@test.com' })
-  assert.ok(userA && userB, 'Seed users must exist: run the seed script first')
-  userOut = await User.create({
-    name: 'Phase9 Outsider',
-    email: `phase9-${Date.now()}@test.com`,
-    password: 'test-pass-1234',
-  })
+  await connectTestDatabase('member3-phase9-private-chat')
+
+  const suffix = `${process.pid}-${Date.now()}`
+  ;[userA, userB, userOut] = await User.create([
+    { name: 'Chat Test User A', email: `phase9-a-${suffix}@example.test`, password: 'test-password' },
+    { name: 'Chat Test User B', email: `phase9-b-${suffix}@example.test`, password: 'test-password' },
+    { name: 'Chat Test Outsider', email: `phase9-out-${suffix}@example.test`, password: 'test-password' },
+  ])
 
   tokens = {
     A: jwt.sign({ userId: userA._id, name: userA.name }, JWT_SECRET, { expiresIn: '1d' }),
@@ -230,11 +241,6 @@ test('Phase 9: chat requests, live notifications and persisted DMs', async (t) =
       assert.equal(recipient.body.data.status, 'DECLINED')
     })
   } finally {
-    // ---- Teardown ----
-    Object.values(sockets || {}).forEach((s) => s?.disconnect())
-    if (userOut) await User.deleteOne({ _id: userOut._id })
-    ioServer?.close()
-    httpServer?.close()
-    await mongoose.disconnect()
+    await cleanup()
   }
 })

@@ -3,17 +3,18 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import express from 'express'
 import jwt from 'jsonwebtoken'
-import mongoose from 'mongoose'
 
 import authenticate from '../src/middleware/authMiddleware.js'
 import focusRoutes from '../src/routes/focusRoutes.js'
 import User from '../src/models/User.js'
 import FocusSession from '../src/models/FocusSession.js'
 import FocusTimerState from '../src/models/FocusTimerState.js'
+import { connectTestDatabase, dropTestDatabase } from './helpers/connectTestDatabase.js'
 
 const JWT_SECRET = process.env.JWT_SECRET || 'test_jwt_secret'
 
 const BASE = 25 * 60 // 1500s
+const DEDUPE_EVENT_ID = `evt-phase7-dedupe-${process.pid}-${Date.now()}`
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -25,16 +26,15 @@ test('Phase 7: Persistent focus timer state & session dedupe', async (t) => {
   let userId
 
   t.before(async () => {
-    if (mongoose.connection.readyState !== 1) {
-      await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/studysphere')
-    }
+    await connectTestDatabase('member3-phase7-timer')
 
-    const user = await User.findOne({ email: 'leader@test.com' })
+    const user = await User.create({
+      name: 'Timer Test User',
+      email: `timer-test-${process.pid}-${Date.now()}@example.test`,
+      password: 'test-password',
+    })
     userId = user._id
     token = jwt.sign({ userId: user._id, name: user.name }, JWT_SECRET, { expiresIn: '1d' })
-
-    // Clean the actor's state created by previous runs so tests are repeatable
-    await FocusTimerState.deleteMany({ user: userId })
 
     app = express()
     app.use(express.json())
@@ -47,9 +47,11 @@ test('Phase 7: Persistent focus timer state & session dedupe', async (t) => {
   })
 
   t.after(async () => {
-    await FocusTimerState.deleteMany({ user: userId })
-    server?.close()
-    await mongoose.disconnect()
+    try {
+      if (server?.listening) await new Promise((resolve) => server.close(resolve))
+    } finally {
+      await dropTestDatabase()
+    }
   })
 
   const api = async (path, options = {}) => {
@@ -144,7 +146,7 @@ test('Phase 7: Persistent focus timer state & session dedupe', async (t) => {
   })
 
   await t.test('6. Duplicate completion with same eventId is rejected silently', async () => {
-    const eventId = 'evt-phase7-dedupe'
+    const eventId = DEDUPE_EVENT_ID
     const payload = JSON.stringify({
       eventId,
       duration: 125,
@@ -174,7 +176,7 @@ test('Phase 7: Persistent focus timer state & session dedupe', async (t) => {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12)
     const yesterday = new Date(today.getTime() - 86400000)
 
-    await FocusSession.insertMany([
+    const insertedSessions = await FocusSession.insertMany([
       { user: userId, startTime: today, endTime: today, duration: 600, status: 'COMPLETED', sessionType: 'FOCUS' },
       { user: userId, startTime: yesterday, endTime: yesterday, duration: 600, status: 'COMPLETED', sessionType: 'FOCUS' },
     ])
@@ -187,10 +189,6 @@ test('Phase 7: Persistent focus timer state & session dedupe', async (t) => {
     const dailyToday = stats.dailyBreakdown?.[stats.dailyBreakdown.length - 1]
     assert.equal(dailyToday.date, `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`)
 
-    await FocusSession.deleteMany({
-      user: userId,
-      startTime: { $gte: yesterday },
-      duration: 600,
-    })
+    await FocusSession.deleteMany({ _id: { $in: insertedSessions.map((session) => session._id) } })
   })
 })

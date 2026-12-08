@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import http from 'node:http'
 import jwt from 'jsonwebtoken'
-import mongoose from 'mongoose'
 import express from 'express'
 import cors from 'cors'
 import { Server } from 'socket.io'
@@ -14,6 +13,7 @@ import registerFocusSocket from '../src/sockets/focusSocket.js'
 import User from '../src/models/User.js'
 import StudyGroup from '../src/models/StudyGroup.js'
 import Membership from '../src/models/Membership.js'
+import { connectTestDatabase, dropTestDatabase } from './helpers/connectTestDatabase.js'
 
 const JWT_SECRET = process.env.JWT_SECRET || 'test_jwt_secret'
 
@@ -29,16 +29,38 @@ test('Member 3 Phase 3 & 4: Real-Time Focus Room & Pomodoro Timer Sockets', asyn
   let clientA
   let clientB
 
-  // must be awaited: async t.before() hooks run concurrently with the test body,
-  // so `group` would still be undefined when the body computes groupId below
-  await (async () => {
-    if (mongoose.connection.readyState !== 1) {
-      await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/studysphere')
+  t.after(async () => {
+    clientA?.disconnect()
+    clientB?.disconnect()
+    try {
+      if (ioServer) {
+        await new Promise((resolve) => ioServer.close(resolve))
+      } else if (httpServer?.listening) {
+        await new Promise((resolve) => httpServer.close(resolve))
+      }
+    } finally {
+      await dropTestDatabase()
     }
+  })
 
-    userA = await User.findOne({ email: 'leader@test.com' })
-    userB = await User.findOne({ email: 'student1@test.com' })
-    group = await StudyGroup.findOne({ name: 'Machine Learning' })
+  // Build fixtures and start the socket server before deriving the group ID below.
+  await (async () => {
+    await connectTestDatabase('member3-phase3-phase4-focus')
+
+    const suffix = `${process.pid}-${Date.now()}`
+    ;[userA, userB] = await User.create([
+      { name: 'Focus Room Member A', email: `focus-room-a-${suffix}@example.test`, password: 'test-password' },
+      { name: 'Focus Room Member B', email: `focus-room-b-${suffix}@example.test`, password: 'test-password' },
+    ])
+    group = await StudyGroup.create({
+      name: `Focus Room Test Group ${suffix}`,
+      subjects: ['Mathematics'],
+      createdBy: userA._id,
+    })
+    await Membership.create([
+      { userId: userA._id, groupId: group._id, status: 'active' },
+      { userId: userB._id, groupId: group._id, status: 'active' },
+    ])
 
     tokenA = jwt.sign({ userId: userA._id, name: userA.name }, JWT_SECRET, { expiresIn: '1d' })
     tokenB = jwt.sign({ userId: userB._id, name: userB.name }, JWT_SECRET, { expiresIn: '1d' })
@@ -78,15 +100,6 @@ test('Member 3 Phase 3 & 4: Real-Time Focus Room & Pomodoro Timer Sockets', asyn
       new Promise((resolve) => clientB.on('connect', resolve)),
     ])
   })()
-
-  t.after(async () => {
-    clientA?.disconnect()
-    clientB?.disconnect()
-    if (httpServer) {
-      await new Promise((resolve) => httpServer.close(resolve))
-    }
-    await mongoose.disconnect()
-  })
 
   const groupId = String(group._id)
 
