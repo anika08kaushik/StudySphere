@@ -1,10 +1,10 @@
 import User from '../models/User.js'
 
-const profileFields = 'name email department semester skills bio profilePhoto'
+const profileFields = 'name email role department semester skills bio profilePhoto'
 
 export const getProfile = async (request, response) => {
   try {
-    const user = await User.findById(request.user.userId).select(profileFields)
+    const user = await User.findById(request.user.userId).select(profileFields).lean()
 
     if (!user) {
       return response.status(404).json({
@@ -15,7 +15,10 @@ export const getProfile = async (request, response) => {
 
     return response.status(200).json({
       success: true,
-      data: user,
+      data: {
+        ...user,
+        role: user.role || 'student',
+      },
     })
   } catch (error) {
     console.error('Get profile error:', error)
@@ -57,7 +60,7 @@ export const updateProfile = async (request, response) => {
       request.user.userId,
       { $set: updates },
       { new: true, runValidators: true, select: profileFields },
-    )
+    ).lean()
 
     if (!user) {
       return response.status(404).json({
@@ -69,7 +72,10 @@ export const updateProfile = async (request, response) => {
     return response.status(200).json({
       success: true,
       message: 'Profile updated successfully',
-      data: user,
+      data: {
+        ...user,
+        role: user.role || 'student',
+      },
     })
   } catch (error) {
     console.error('Update profile error:', error)

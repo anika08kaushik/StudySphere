@@ -15,9 +15,20 @@ const navItems = [
   { to: '/profile', label: 'My Room', icon: '👤' },
 ]
 
+const adminNavItem = {
+  to: '/admin/users',
+  label: 'User Management',
+  icon: '🛡️',
+}
+
 export default function Sidebar() {
   const { user } = useAuth()
   const { isStudying, avatarConfig } = useApp()
+
+  const visibleNavItems =
+    user?.role === 'admin'
+      ? [...navItems, adminNavItem]
+      : navItems
 
   return (
     <aside className="hidden md:flex flex-col w-60 lg:w-64 h-screen shrink-0 relative z-20 bg-white border-r border-[#E8E0F2]">
@@ -35,7 +46,7 @@ export default function Sidebar() {
 
         {/* Navigation */}
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {navItems.map(({ to, label, icon }) => (
+          {visibleNavItems.map(({ to, label, icon }) => (
             <NavLink
               key={to}
               to={to}
@@ -70,10 +81,18 @@ export default function Sidebar() {
             to="/profile"
             className="flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-[#F8F5FF] transition-colors"
           >
-            <Avatar name={avatarConfig?.name || user?.name || 'Anika'} size="sm" status={user?.status || 'online'} />
+            <Avatar
+              name={avatarConfig?.name || user?.name || 'Student'}
+              size="sm"
+              status={user?.status || 'online'}
+            />
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-[#493A63] truncate">{avatarConfig?.name || user?.name || 'Anika'}</p>
-              <p className="text-xs text-[#776B88] truncate">{user?.email || 'anika@studysphere.edu'}</p>
+              <p className="text-sm font-medium text-[#493A63] truncate">
+                {avatarConfig?.name || user?.name || 'Student'}
+              </p>
+              <p className="text-xs text-[#776B88] truncate">
+                {user?.email || 'No email'}
+              </p>
             </div>
           </NavLink>
         </div>
