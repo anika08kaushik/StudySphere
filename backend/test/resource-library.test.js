@@ -7,7 +7,7 @@ import test from 'node:test'
 import authorizeGroup from '../src/middleware/authzMiddleware.js'
 import AuditLog from '../src/models/AuditLog.js'
 import File from '../src/models/file.js'
-import Folder from '../src/models/Folder.js'
+import Folder from '../src/models/folder.js'
 import Membership from '../src/models/Membership.js'
 import Notification from '../src/models/Notification.js'
 import StudyGroup from '../src/models/StudyGroup.js'
@@ -345,10 +345,23 @@ test('resource workflow persists against an isolated local MongoDB with seeded m
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   const baseUrl = `http://127.0.0.1:${address.port}/api/files`
-  const memberToken = jwt.sign({ userId: String(member._id) }, testSecret)
-  const outsiderToken = jwt.sign({ userId: String(nonMember._id) }, testSecret)
-  const collaboratorToken = jwt.sign({ userId: String(collaborator._id) }, testSecret)
-  const groupMemberToken = jwt.sign({ userId: String(groupMember._id) }, testSecret)
+// <<<<<<< HEAD
+  const memberToken = jwt.sign(
+    { userId: String(member._id), email: member.email },
+    testSecret,
+  )
+  const outsiderToken = jwt.sign(
+    { userId: String(nonMember._id), email: nonMember.email },
+    testSecret,
+  )
+  const collaboratorToken = jwt.sign(
+    { userId: String(collaborator._id), email: collaborator.email },
+    testSecret,
+  )
+  const groupMemberToken = jwt.sign(
+    { userId: String(groupMember._id), email: groupMember.email },
+    testSecret,
+  )
   const request = (token, path, options = {}) => fetch(`${baseUrl}${path}`, {
     ...options,
     headers: {

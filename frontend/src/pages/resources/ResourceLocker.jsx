@@ -32,6 +32,26 @@ const describeRequestError = async (label, error) => {
   return `${label}${status ? ` (HTTP ${status})` : ''}: ${message}`
 }
 
+const getResponseMessage = async (error) => {
+  const responseData = error.response?.data
+  if (responseData && typeof responseData.text === 'function') {
+    const responseText = await responseData.text()
+    try {
+      return JSON.parse(responseText).message || responseText
+    } catch {
+      return responseText
+    }
+  }
+
+  return responseData?.message || error.message || 'Request failed.'
+}
+
+const describeRequestError = async (label, error) => {
+  const status = error.response?.status
+  const message = await getResponseMessage(error)
+  return `${label}${status ? ` (HTTP ${status})` : ''}: ${message}`
+}
+
 export default function ResourceLocker({ groupId }) {
   const [availableGroups, setAvailableGroups] = useState([])
   const [selectedGroupId, setSelectedGroupId] = useState(groupId || '')

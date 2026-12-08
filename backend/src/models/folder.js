@@ -31,6 +31,6 @@ const folderSchema = new mongoose.Schema(
   }
 );
 
-const Folder = mongoose.model("Folder", folderSchema);
+const Folder = mongoose.models.Folder || mongoose.model("Folder", folderSchema);
 
 export default Folder;
