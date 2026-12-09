@@ -29,6 +29,7 @@ export const recordSession = async (request, response) => {
     const userId = request.user?.userId
     const {
       groupId,
+      subject,
       startTime,
       endTime,
       duration,
@@ -44,17 +45,6 @@ export const recordSession = async (request, response) => {
       typeof request.body?.eventId === 'string' && request.body.eventId.trim()
         ? request.body.eventId.trim()
         : null
-
-    if (eventId) {
-      const existing = await FocusSession.findOne({ user: userId, eventId })
-      if (existing) {
-        return response.status(200).json({
-          success: true,
-          message: 'Focus session already recorded',
-          data: existing,
-        })
-      }
-    }
 
     if (duration === undefined || typeof duration !== 'number' || duration < 0) {
       return response.status(400).json({
@@ -83,13 +73,82 @@ export const recordSession = async (request, response) => {
     const parsedEndTime = endTime ? new Date(endTime) : new Date()
 
     let effectiveGroupId = null
-    if (groupId && isValidObjectId(groupId)) {
-      effectiveGroupId = groupId
+    let group = null
+    if (groupId !== undefined && groupId !== null && groupId !== '') {
+      if (typeof groupId !== 'string' || !isValidObjectId(groupId)) {
+        return response.status(400).json({
+          success: false,
+          message: 'Invalid groupId format',
+        })
+      }
+
+      group = await StudyGroup.findById(groupId)
+      if (!group) {
+        return response.status(404).json({
+          success: false,
+          message: 'Study group not found',
+        })
+      }
+
+      const membership = await Membership.findOne({
+        userId,
+        groupId,
+        status: 'active',
+      })
+      if (!membership) {
+        return response.status(403).json({
+          success: false,
+          message: 'You are not an active member of this study group',
+        })
+      }
+      effectiveGroupId = group._id
+    }
+
+    let normalizedSubject = null
+    if (subject !== undefined && subject !== null && subject !== '') {
+      if (typeof subject !== 'string' || !subject.trim()) {
+        return response.status(400).json({
+          success: false,
+          message: 'Subject must be a non-empty string',
+        })
+      }
+      if (!group) {
+        return response.status(400).json({
+          success: false,
+          message: 'A groupId is required when specifying a subject',
+        })
+      }
+
+      const requestedSubject = subject.trim()
+      const matchingSubject = (group.subjects || []).find(
+        (groupSubject) =>
+          typeof groupSubject === 'string' &&
+          groupSubject.trim().toLowerCase() === requestedSubject.toLowerCase(),
+      )
+      if (!matchingSubject) {
+        return response.status(400).json({
+          success: false,
+          message: 'Subject must belong to the selected study group',
+        })
+      }
+      normalizedSubject = matchingSubject.trim()
+    }
+
+    if (eventId) {
+      const existing = await FocusSession.findOne({ user: userId, eventId })
+      if (existing) {
+        return response.status(200).json({
+          success: true,
+          message: 'Focus session already recorded',
+          data: existing,
+        })
+      }
     }
 
     const session = await FocusSession.create({
       user: userId,
       groupId: effectiveGroupId,
+      subject: normalizedSubject,
       startTime: parsedStartTime,
       endTime: parsedEndTime,
       duration: Math.round(duration),
@@ -123,16 +182,20 @@ export const recordSession = async (request, response) => {
     // Duplicate key on { user, eventId }: the session was already created by a
     // concurrent request - return the existing copy instead of an error.
     if (error?.code === 11000) {
-      const existing = await FocusSession.findOne({
-        user: request.user?.userId,
-        eventId: request.body?.eventId || undefined,
-      })
-      if (existing) {
-        return response.status(200).json({
-          success: true,
-          message: 'Focus session already recorded',
-          data: existing,
+      const eventId =
+        typeof request.body?.eventId === 'string' ? request.body.eventId.trim() : ''
+      if (eventId) {
+        const existing = await FocusSession.findOne({
+          user: request.user?.userId,
+          eventId,
         })
+        if (existing) {
+          return response.status(200).json({
+            success: true,
+            message: 'Focus session already recorded',
+            data: existing,
+          })
+        }
       }
     }
     console.error('Record focus session error:', error)
@@ -155,12 +218,32 @@ export const saveTimerState = async (request, response) => {
       focusElapsedSeconds = 0,
       sessionStartedAt = null,
       sessionTargetMinutes = 25,
+      subject = null,
+      sessionEventId,
     } = request.body || {}
 
     if (mode && !['FOCUS', 'SHORT_BREAK', 'LONG_BREAK'].includes(mode)) {
       return response.status(400).json({
         success: false,
         message: 'Mode must be one of: FOCUS, SHORT_BREAK, LONG_BREAK',
+      })
+    }
+
+    if (subject !== null && subject !== undefined && typeof subject !== 'string') {
+      return response.status(400).json({
+        success: false,
+        message: 'Subject must be a string',
+      })
+    }
+
+    if (
+      sessionEventId !== null &&
+      sessionEventId !== undefined &&
+      (typeof sessionEventId !== 'string' || !sessionEventId.trim())
+    ) {
+      return response.status(400).json({
+        success: false,
+        message: 'Session event ID must be a non-empty string',
       })
     }
 
@@ -171,8 +254,14 @@ export const saveTimerState = async (request, response) => {
       focusElapsedSeconds: Math.max(0, Math.round(Number(focusElapsedSeconds) || 0)),
       sessionStartedAt: sessionStartedAt ? new Date(sessionStartedAt) : null,
       sessionTargetMinutes: Number(sessionTargetMinutes) || 25,
+      subject: typeof subject === 'string' ? subject.trim() || null : null,
       // Wall-clock anchor: on read, elapsed time is derived from this moment.
       lastRunningUpdatedAt: isRunning ? new Date() : null,
+    }
+    if (sessionEventId !== undefined) {
+      update.sessionEventId = typeof sessionEventId === 'string'
+        ? sessionEventId.trim() || null
+        : null
     }
 
     const state = await FocusTimerState.findOneAndUpdate(
@@ -228,6 +317,53 @@ export const getTimerState = async (request, response) => {
         data.isRunning = true
       }
       data.lastRunningUpdatedAt = new Date()
+    }
+
+    if (
+      completedWhileAway &&
+      state.mode === 'FOCUS' &&
+      data.focusElapsedSeconds > 0
+    ) {
+      const existingEventId =
+        typeof state.sessionEventId === 'string' ? state.sessionEventId.trim() : ''
+      if (existingEventId) {
+        data.sessionEventId = existingEventId
+      } else {
+        const candidateEventId = `away-${new mongoose.Types.ObjectId().toString()}`
+        const persistedState = await FocusTimerState.findOneAndUpdate(
+          {
+            _id: state._id,
+            user: userId,
+            groupId,
+            mode: 'FOCUS',
+            isRunning: true,
+            sessionStartedAt: state.sessionStartedAt || null,
+            sessionEventId: null,
+          },
+          { $set: { sessionEventId: candidateEventId } },
+          { new: true }
+        )
+
+        if (persistedState?.sessionEventId) {
+          data.sessionEventId = persistedState.sessionEventId
+        } else {
+          const currentState = await FocusTimerState.findOne({ user: userId, groupId })
+          const sameSession =
+            currentState &&
+            String(currentState._id) === String(state._id) &&
+            new Date(currentState.sessionStartedAt || 0).getTime() ===
+              new Date(state.sessionStartedAt || 0).getTime()
+          const currentEventId =
+            typeof currentState?.sessionEventId === 'string'
+              ? currentState.sessionEventId.trim()
+              : ''
+
+          if (!sameSession || !currentEventId) {
+            throw new Error('Timer state changed while preparing session recovery')
+          }
+          data.sessionEventId = currentEventId
+        }
+      }
     }
 
     return response.status(200).json({

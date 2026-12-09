@@ -11,6 +11,15 @@ import { useAuth } from '../../hooks/useAuth'
 import api from '../../services/api'
 import focusService from '../../services/focusService'
 import {
+  buildFocusSessionPayload,
+  createFocusTimerStateQueue,
+  resetFocusSessionTracking,
+  recoverCompletedFocusSession,
+  restoreFocusSessionTracking,
+  resolveFocusSubject,
+  startFocusSessionTracking,
+} from '../../services/focusSessionPayload'
+import {
   clearSavedFocusSeat,
   saveFocusSeat,
   useSavedFocusSeat,
@@ -47,14 +56,37 @@ const FOCUS_SEAT_IDS = DESK_LAYOUT.map((desk) => desk.id)
 const getTimerCompletionStartTime = (sessionStartTime, duration) =>
   sessionStartTime || new Date(Date.now() - duration * 1000)
 
-export default function FocusRoom() {
+export default function FocusRoom({ groupId: workspaceGroupId, group: workspaceGroup }) {
   const { avatarConfig, isStudying, setIsStudying } = useApp()
   const { user } = useAuth()
   const userId = user?._id || user?.id
 
   // Groups and Room Selection
   const [groups, setGroups] = useState([])
-  const [selectedGroupId, setSelectedGroupId] = useState('campus_lounge')
+  const [selectedGroupId, setSelectedGroupId] = useState(
+    workspaceGroupId ? String(workspaceGroupId) : 'campus_lounge',
+  )
+  const [subjectSelection, setSubjectSelection] = useState({
+    groupId: workspaceGroupId ? String(workspaceGroupId) : 'campus_lounge',
+    subject: null,
+  })
+  const selectedGroup = useMemo(() => {
+    if (selectedGroupId === 'campus_lounge') return null
+    return groups.find((candidate) => String(candidate._id) === String(selectedGroupId)) ||
+      (String(workspaceGroup?._id) === String(selectedGroupId) ? workspaceGroup : null)
+  }, [groups, selectedGroupId, workspaceGroup])
+  const availableSubjects = useMemo(() => {
+    const subjects = selectedGroup?.subjects
+    if (!Array.isArray(subjects)) return []
+    return [...new Set(
+      subjects
+        .filter((subject) => typeof subject === 'string' && subject.trim())
+        .map((subject) => subject.trim()),
+    )]
+  }, [selectedGroup])
+  const selectedSubject = subjectSelection.groupId === selectedGroupId
+    ? resolveFocusSubject(subjectSelection.subject, availableSubjects)
+    : null
   const savedSeatId = useSavedFocusSeat(userId, selectedGroupId)
   const savedDeskIndex = DESK_LAYOUT.findIndex((desk) => desk.id === savedSeatId)
 
@@ -100,6 +132,7 @@ export default function FocusRoom() {
   // Phase 7: persistent timer state
   const timerMirrorRef = useRef({})
   const sessionEventIdRef = useRef(null)
+  const [queueTimerStateOperation] = useState(() => createFocusTimerStateQueue())
   const newSessionEventId = () => `evt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 
   // Keep a mirror of the latest timer values so persistence helpers and the
@@ -111,19 +144,41 @@ export default function FocusRoom() {
       isRunning: timerRunning,
       focusElapsedSeconds: activeFocusedSeconds,
       sessionStartedAt: sessionStartTimeRef.current,
+      sessionEventId: sessionEventIdRef.current,
       sessionTargetMinutes: 25,
+      subject: selectedSubject,
     }
   })
 
   const persistTimerState = async (override = {}) => {
+    const timerState = {
+      groupId: selectedGroupId,
+      ...timerMirrorRef.current,
+      sessionEventId: sessionEventIdRef.current,
+      subject: selectedSubject,
+      ...override,
+    }
     try {
-      await focusService.saveTimerState({
-        groupId: selectedGroupId,
-        ...timerMirrorRef.current,
-        ...override,
-      })
+      await queueTimerStateOperation(() => focusService.saveTimerState(timerState))
     } catch (err) {
       console.warn('Failed to persist timer state:', err?.message)
+    }
+  }
+
+  const resetSessionTracking = () => {
+    const tracking = resetFocusSessionTracking({
+      sessionStartedAt: sessionStartTimeRef.current,
+      sessionEventId: sessionEventIdRef.current,
+      focusElapsedSeconds: activeFocusedSeconds,
+    })
+    sessionStartTimeRef.current = tracking.sessionStartedAt
+    sessionEventIdRef.current = tracking.sessionEventId
+    setActiveFocusedSeconds(tracking.focusElapsedSeconds)
+    timerMirrorRef.current = {
+      ...timerMirrorRef.current,
+      sessionStartedAt: tracking.sessionStartedAt,
+      sessionEventId: tracking.sessionEventId,
+      focusElapsedSeconds: tracking.focusElapsedSeconds,
     }
   }
 
@@ -167,7 +222,7 @@ export default function FocusRoom() {
         }
 
         setGroups(loaded)
-        if (loaded.length > 0) {
+        if (loaded.length > 0 && !workspaceGroupId) {
           const roomId = String(loaded[0]._id)
           pendingSeatIdRef.current = null
           setSelectedGroupId(roomId)
@@ -183,7 +238,7 @@ export default function FocusRoom() {
     }
 
     loadGroups()
-  }, [setIsStudying, userId])
+  }, [setIsStudying, userId, workspaceGroupId])
 
   // Connect Socket & Join Focus Room
   useEffect(() => {
@@ -308,6 +363,8 @@ export default function FocusRoom() {
     let cancelled = false
 
     const restore = async () => {
+      if (selectedGroupId !== 'campus_lounge' && !selectedGroup) return
+
       // Never clobber an already-active local session (e.g. a quick group switch)
       const live = timerMirrorRef.current || {}
       if (live.isRunning || (live.focusElapsedSeconds || 0) > 0) return
@@ -317,26 +374,20 @@ export default function FocusRoom() {
         if (cancelled) return
         const data = res.data?.data
         if (!data) return
+        const restoredSubject = resolveFocusSubject(data.subject, availableSubjects)
+        setSubjectSelection({ groupId: selectedGroupId, subject: restoredSubject })
 
         // Timer finished while the tab was away: record it once, then reset.
         if (data.completedWhileAway) {
-          if (data.mode === 'FOCUS' && (data.focusElapsedSeconds || 0) > 0) {
-            try {
-              await focusService.recordSession({
-                eventId: `away-${newSessionEventId()}`,
-                groupId: selectedGroupId === 'campus_lounge' ? null : selectedGroupId,
-                startTime: data.sessionStartedAt || new Date(Date.now() - data.focusElapsedSeconds * 1000),
-                endTime: new Date(),
-                duration: data.focusElapsedSeconds,
-                status: 'COMPLETED',
-                sessionType: 'FOCUS',
-                targetMinutes: data.sessionTargetMinutes || 25,
-              })
-            } catch (err) {
-              console.error('Failed to record away-completed session:', err)
-            }
-          }
-          focusService.clearTimerState(selectedGroupId).catch(() => {})
+          await recoverCompletedFocusSession({
+            timerState: data,
+            timerGroupId: selectedGroupId,
+            sessionGroupId: selectedGroupId === 'campus_lounge' ? null : selectedGroupId,
+            subject: restoredSubject,
+            recordSession: focusService.recordSession,
+            clearTimerState: (groupId) =>
+              queueTimerStateOperation(() => focusService.clearTimerState(groupId)),
+          })
           return
         }
 
@@ -349,11 +400,10 @@ export default function FocusRoom() {
         setTimerMode(TIMER_MODES[data.mode] ? data.mode : 'FOCUS')
         setTimerSecs(data.remainingSeconds || TIMER_MODES.FOCUS.duration)
         setTimerRunning(Boolean(data.isRunning))
-        setActiveFocusedSeconds(data.focusElapsedSeconds || 0)
-        sessionStartTimeRef.current = data.sessionStartedAt ? new Date(data.sessionStartedAt) : null
-        if (!sessionEventIdRef.current) {
-          sessionEventIdRef.current = newSessionEventId()
-        }
+        const tracking = restoreFocusSessionTracking(data, newSessionEventId)
+        setActiveFocusedSeconds(tracking.focusElapsedSeconds)
+        sessionStartTimeRef.current = tracking.sessionStartedAt
+        sessionEventIdRef.current = tracking.sessionEventId
       } catch (err) {
         console.warn('Unable to restore timer state:', err?.message)
       }
@@ -363,7 +413,13 @@ export default function FocusRoom() {
     return () => {
       cancelled = true
     }
-  }, [selectedGroupId, isSharedTimer])
+  }, [
+    selectedGroupId,
+    isSharedTimer,
+    selectedGroup,
+    availableSubjects,
+    queueTimerStateOperation,
+  ])
 
   // Throttled persistence while the timer is running (every 5s). The server
   // anchors remaining time at each save, so a refresh loses at most ~5s.
@@ -394,10 +450,12 @@ export default function FocusRoom() {
     let interval = null
     if (timerRunning && timerSecs > 0) {
       if (!sessionStartTimeRef.current) {
-        sessionStartTimeRef.current = new Date()
-        if (!sessionEventIdRef.current) {
-          sessionEventIdRef.current = newSessionEventId()
-        }
+        const tracking = startFocusSessionTracking({
+          sessionStartedAt: sessionStartTimeRef.current,
+          sessionEventId: sessionEventIdRef.current,
+        }, newSessionEventId)
+        sessionStartTimeRef.current = tracking.sessionStartedAt
+        sessionEventIdRef.current = tracking.sessionEventId
       }
 
       interval = setInterval(() => {
@@ -455,16 +513,16 @@ export default function FocusRoom() {
     // Save session to backend (idempotent via eventId - no duplicate records)
     if (completedMode === 'FOCUS') {
       try {
-        await focusService.recordSession({
+        await focusService.recordSession(buildFocusSessionPayload({
           eventId: sessionEventIdRef.current || newSessionEventId(),
           groupId: selectedGroupId === 'campus_lounge' ? null : selectedGroupId,
+          subject: selectedSubject,
           startTime: getTimerCompletionStartTime(sessionStartTimeRef.current, duration),
           endTime: new Date(),
           duration: activeFocusedSeconds || duration,
           status: 'COMPLETED',
-          sessionType: 'FOCUS',
           targetMinutes: 25,
-        })
+        }))
       } catch (err) {
         console.error('Failed to record completed focus session:', err)
       }
@@ -472,17 +530,13 @@ export default function FocusRoom() {
 
     // This session is finished: reset its counters so the next pomodoro round
     // records its own duration instead of accumulating across rounds.
-    setActiveFocusedSeconds(0)
-    sessionStartTimeRef.current = null
-    sessionEventIdRef.current = null
+    resetSessionTracking()
     // Update the mirror immediately: the persist inside switchTimerMode below
     // runs before the next render would refresh it, and must not resurrect the
     // just-finished session's elapsed focus time.
     timerMirrorRef.current = {
       ...timerMirrorRef.current,
       isRunning: false,
-      focusElapsedSeconds: 0,
-      sessionStartedAt: null,
     }
 
     if (completedMode === 'FOCUS') {
@@ -499,10 +553,12 @@ export default function FocusRoom() {
   // Timer Controls
   const handleStartTimer = () => {
     setTimerRunning(true)
-    if (!sessionStartTimeRef.current) {
-      sessionStartTimeRef.current = new Date()
-      sessionEventIdRef.current = newSessionEventId()
-    }
+    const tracking = startFocusSessionTracking({
+      sessionStartedAt: sessionStartTimeRef.current,
+      sessionEventId: sessionEventIdRef.current,
+    }, newSessionEventId)
+    sessionStartTimeRef.current = tracking.sessionStartedAt
+    sessionEventIdRef.current = tracking.sessionEventId
     persistTimerState({
       isRunning: true,
       mode: timerMode,
@@ -536,7 +592,15 @@ export default function FocusRoom() {
     setTimerRunning(false)
     const defaultSecs = TIMER_MODES[timerMode].duration
     setTimerSecs(defaultSecs)
-    focusService.clearTimerState(selectedGroupId).catch(() => {})
+    resetSessionTracking()
+    timerMirrorRef.current = {
+      ...timerMirrorRef.current,
+      mode: timerMode,
+      remainingSeconds: defaultSecs,
+      isRunning: false,
+    }
+    queueTimerStateOperation(() => focusService.clearTimerState(selectedGroupId))
+      .catch((err) => console.warn('Failed to clear reset timer state:', err?.message))
     if (isSharedTimer) {
       sendFocusTimerAction(selectedGroupId, 'reset', timerMode, defaultSecs)
     }
@@ -548,26 +612,25 @@ export default function FocusRoom() {
 
     if (timerMode === 'FOCUS' && duration >= 30) {
       try {
-        await focusService.recordSession({
+        await focusService.recordSession(buildFocusSessionPayload({
           eventId: sessionEventIdRef.current || newSessionEventId(),
           groupId: selectedGroupId === 'campus_lounge' ? null : selectedGroupId,
+          subject: selectedSubject,
           startTime: sessionStartTimeRef.current || new Date(Date.now() - duration * 1000),
           endTime: new Date(),
           duration,
           status: 'INTERRUPTED',
-          sessionType: 'FOCUS',
           targetMinutes: 25,
-        })
+        }))
       } catch (err) {
         console.error('Failed to record interrupted focus session:', err)
       }
     }
 
-    setActiveFocusedSeconds(0)
-    sessionStartTimeRef.current = null
-    sessionEventIdRef.current = null
+    resetSessionTracking()
     setTimerSecs(TIMER_MODES[timerMode].duration)
-    focusService.clearTimerState(selectedGroupId).catch(() => {})
+    queueTimerStateOperation(() => focusService.clearTimerState(selectedGroupId))
+      .catch((err) => console.warn('Failed to clear interrupted timer state:', err?.message))
   }
 
   // Desk Interactions
@@ -669,6 +732,7 @@ export default function FocusRoom() {
                 persistTimerState({ isRunning: false })
                 pendingSeatIdRef.current = null
                 setSelectedGroupId(nextGroupId)
+                setSubjectSelection({ groupId: nextGroupId, subject: null })
                 setHasLeftDesk(false)
                 setIsRestoringSeat(true)
                 setIsStudying(false)
@@ -824,6 +888,25 @@ export default function FocusRoom() {
 
         {/* Floating Pomodoro Timer Widget (Phase 4) */}
         <div className="absolute top-4 right-4 z-20 p-4 rounded-3xl bg-white/95 backdrop-blur-md border border-[#E8E0F2] shadow-lg max-w-xs w-full space-y-3 transition-all">
+          <label className="flex items-center justify-between gap-3 text-[10px] font-bold text-[#776B88]">
+            <span>Subject (optional)</span>
+            <select
+              value={selectedSubject || ''}
+              onChange={(event) => {
+                const subject = resolveFocusSubject(event.target.value, availableSubjects)
+                setSubjectSelection({ groupId: selectedGroupId, subject })
+                persistTimerState({ subject })
+              }}
+              className="max-w-[155px] bg-[#F8F5FF] border border-[#E8E0F2] rounded-lg px-2 py-1 text-[10px] font-semibold text-[#493A63] focus:outline-none focus:border-[#9B7EDB]"
+              aria-label="Focus session subject"
+            >
+              <option value="">Unassigned</option>
+              {availableSubjects.map((subject) => (
+                <option key={subject} value={subject}>{subject}</option>
+              ))}
+            </select>
+          </label>
+
           {/* Mode Selector Pills */}
           <div className="grid grid-cols-3 gap-1 bg-[#F8F5FF] p-1 rounded-2xl border border-[#E8E0F2]">
             {Object.keys(TIMER_MODES).map((modeKey) => (

@@ -50,6 +50,16 @@ const focusTimerStateSchema = new mongoose.Schema(
       type: Number,
       default: 25,
     },
+    subject: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    sessionEventId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     lastRunningUpdatedAt: {
       type: Date,
       default: null,

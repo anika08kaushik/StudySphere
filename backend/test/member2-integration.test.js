@@ -4,7 +4,9 @@ import { io } from 'socket.io-client'
 
 const BASE_URL = 'http://localhost:5000'
 
-test('Member 2 Collaboration Suite - Comprehensive Integration Tests', async (t) => {
+test('Member 2 Collaboration Suite - Comprehensive Integration Tests', {
+  skip: 'Legacy suite targets a shared fixed server; disabled until migrated to isolated TEST_MONGO_URI fixtures',
+}, async (t) => {
   // 1. Chat Endpoints CRUD
   await t.test('Chat REST API: Create, Read, Edit, Pin, React, and Delete', async () => {
     // 1.1 Create Message

@@ -15,8 +15,8 @@ The productivity subsystem provides synchronized focus rooms, personal time trac
    - Client-side persistence of user seat selections with automatic conflict resolution upon rejoin.
 
 2. **Persistent Focus Timer & Session Tracking**:
-   - Real-time countdown timer that survives browser reloads and tab closures via server-persisted state (`/api/focus/timer`).
-   - Recorded focus sessions with tag associations and duration calculation (`/api/focus/sessions`).
+   - Real-time countdown timer and optional group subject selection survive browser reloads via server-persisted state (`/api/focus/timer`).
+   - Recorded focus sessions retain their optional group subject and duration (`/api/focus/sessions`).
    - Aggregated metrics, streak calculation, and 365-day activity heatmaps (`/api/focus/stats`, `/api/focus/report`).
 
 3. **Calendar & Event Scheduling**:
@@ -39,11 +39,11 @@ All productivity routes require an `Authorization: Bearer <token>` header.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `POST` | `/api/focus/sessions` | Records a completed focus session (duration, mode, tag). |
+| `POST` | `/api/focus/sessions` | Records a focus session with duration, status, and optional group subject. |
 | `GET` | `/api/focus/sessions` | Returns recent focus sessions for the authenticated user. |
 | `GET` | `/api/focus/stats` | Computes today's minutes, streak count, and daily activity. |
-| `POST` | `/api/focus/timer` | Persists running timer state (mode, duration, remainingSeconds, isRunning). |
-| `GET` | `/api/focus/timer` | Retrieves the user's active timer state upon reconnection or page refresh. |
+| `POST` | `/api/focus/timer` | Persists running timer state, including the optional selected subject. |
+| `GET` | `/api/focus/timer` | Retrieves timer state and the selected subject after reconnection or page refresh. |
 | `DELETE` | `/api/focus/timer` | Clears stored timer state upon session completion or manual reset. |
 | `GET` | `/api/focus/report` | Returns aggregated metrics, tag distribution, and 365-day heatmap data. |
 

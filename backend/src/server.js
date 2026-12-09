@@ -21,6 +21,7 @@ import groupRoutes from './routes/groupRoutes.js'
 import adminRoutes from './routes/adminRoutes.js'
 import taskRoutes from './routes/taskRoutes.js'
 import focusRoutes from './routes/focusRoutes.js'
+import analyticsRoutes from './routes/analyticsRoutes.js'
 import privateChatRoutes from './routes/privateChatRoutes.js'
 import calendarEventRoutes from './routes/calendarEventRoutes.js'
 
@@ -38,6 +39,7 @@ app.use(express.urlencoded({ extended: true, limit: '25mb' }))
 
 app.use('/api/tasks', taskRoutes)
 app.use('/api/focus', focusRoutes)
+app.use('/api/analytics', analyticsRoutes)
 // Member 3 - private chat requests & direct messages from focus rooms
 app.use('/api/private-chat', privateChatRoutes)
 // Member 3 - persistent calendar events with emoji mood

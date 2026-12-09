@@ -59,6 +59,7 @@ export default function Kanban() {
   const [addStatus, setAddStatus] = useState('TODO')
   const [newTitle, setNewTitle] = useState('')
   const [newDescription, setNewDescription] = useState('')
+  const [newSubject, setNewSubject] = useState('')
   const [newPriority, setNewPriority] = useState('MEDIUM')
   const [newDeadline, setNewDeadline] = useState('')
   const [newAssignedTo, setNewAssignedTo] = useState('')
@@ -70,6 +71,7 @@ export default function Kanban() {
   const [editingTask, setEditingTask] = useState(null)
   const [editTitle, setEditTitle] = useState('')
   const [editDescription, setEditDescription] = useState('')
+  const [editSubject, setEditSubject] = useState('')
   const [editStatus, setEditStatus] = useState('TODO')
   const [editPriority, setEditPriority] = useState('MEDIUM')
   const [editDeadline, setEditDeadline] = useState('')
@@ -124,7 +126,7 @@ export default function Kanban() {
     const loadMembers = async () => {
       try {
         const res = await api.get(`/groups/${selectedGroupId}/members`)
-        const membersData = res.data?.data?.members || []
+        const membersData = Array.isArray(res.data?.data) ? res.data.data : []
         setGroupMembers(membersData)
       } catch (err) {
         console.warn('Unable to load members for group:', err.message)
@@ -196,6 +198,7 @@ export default function Kanban() {
     setAddStatus(columnStatus)
     setNewTitle('')
     setNewDescription('')
+    setNewSubject('')
     setNewPriority('MEDIUM')
     setNewDeadline('')
     setNewAssignedTo('')
@@ -221,6 +224,7 @@ export default function Kanban() {
       const taskData = {
         title: newTitle.trim(),
         description: newDescription.trim(),
+        subject: newSubject || null,
         groupId: selectedGroupId,
         status: addStatus,
         priority: newPriority,
@@ -250,6 +254,7 @@ export default function Kanban() {
     setEditingTask(task)
     setEditTitle(task.title || '')
     setEditDescription(task.description || '')
+    setEditSubject(task.subject || '')
     setEditStatus(task.status || 'TODO')
     setEditPriority(task.priority || 'MEDIUM')
     setEditDeadline(task.deadline || '')
@@ -270,6 +275,7 @@ export default function Kanban() {
       const updates = {
         title: editTitle.trim(),
         description: editDescription.trim(),
+        subject: editSubject || null,
         status: editStatus,
         priority: editPriority,
         deadline: editDeadline || null,
@@ -354,6 +360,9 @@ export default function Kanban() {
   }
 
   const selectedGroup = groups.find((g) => String(g._id) === String(selectedGroupId))
+  const selectedGroupSubjects = Array.isArray(selectedGroup?.subjects)
+    ? selectedGroup.subjects.filter((subject) => typeof subject === 'string')
+    : []
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto px-2 md:px-4 py-2">
@@ -757,6 +766,25 @@ export default function Kanban() {
                 />
               </div>
 
+              {/* Subject */}
+              <div>
+                <label className="block text-xs font-bold text-[#776B88] uppercase mb-1">
+                  Subject (Optional)
+                </label>
+                <select
+                  value={newSubject}
+                  onChange={(e) => setNewSubject(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-[#493A63] font-semibold text-xs focus:outline-none focus:border-[#9B7EDB]"
+                >
+                  <option value="">-- No subject --</option>
+                  {selectedGroupSubjects.map((subject) => (
+                    <option key={subject} value={subject}>
+                      {subject}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {/* Column Status */}
                 <div>
@@ -939,6 +967,25 @@ export default function Kanban() {
                   onChange={(e) => setEditDescription(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-[#493A63] font-semibold text-xs focus:outline-none focus:border-[#9B7EDB]"
                 />
+              </div>
+
+              {/* Subject */}
+              <div>
+                <label className="block text-xs font-bold text-[#776B88] uppercase mb-1">
+                  Subject (Optional)
+                </label>
+                <select
+                  value={editSubject}
+                  onChange={(e) => setEditSubject(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-[#493A63] font-semibold text-xs focus:outline-none focus:border-[#9B7EDB]"
+                >
+                  <option value="">-- No subject --</option>
+                  {selectedGroupSubjects.map((subject) => (
+                    <option key={subject} value={subject}>
+                      {subject}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

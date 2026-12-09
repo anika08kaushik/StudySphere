@@ -7,7 +7,7 @@
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "seed": "node src/seed.js",
-    "test": "node --test",
+    "test": "node test/run-node-tests.js",
     "test:jest": "node --experimental-vm-modules ../node_modules/jest/bin/jest.js"
   },
   "keywords": [],
