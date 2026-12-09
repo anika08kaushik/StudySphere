@@ -9,9 +9,11 @@ import GroupTasks from '../tasks/GroupTasks'
 import GroupChat from '../chat/GroupChat'
 import GroupFocusRoom from '../focus/GroupFocusRoom'
 import Activity from './tabs/Activity'
+import GroupAnalyticsPanel from '../../components/analytics/GroupAnalyticsPanel'
 
 const tabs = [
   { id: 'overview', label: 'Overview' },
+  { id: 'analytics', label: 'Analytics' },
   { id: 'notes', label: 'Notes' },
   { id: 'resources', label: 'Resources' },
   { id: 'tasks', label: 'Tasks' },
@@ -22,6 +24,7 @@ const tabs = [
 
 const tabComponents = {
   overview: Overview,
+  analytics: GroupAnalyticsPanel,
   notes: CollaborativeNotes,
   resources: ResourceLocker,
   tasks: GroupTasks,
@@ -32,26 +35,42 @@ const tabComponents = {
 
 export default function GroupWorkspace() {
   const { groupId, tab = 'overview' } = useParams()
-  const [group, setGroup] = useState(null)
-  const [members, setMembers] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [groupData, setGroupData] = useState(null)
 
   useEffect(() => {
+    let cancelled = false
+
     const fetchGroup = async () => {
       try {
         const res = await api.get(`/groups/${groupId}`)
-        setGroup(res.data.data.group)
-        setMembers(res.data.data.members || [])
+        if (cancelled) return
+
+        const data = res.data.data
+        if (String(data.group?._id) !== String(groupId)) {
+          throw new Error('The group response did not match the requested group')
+        }
+        setGroupData({
+          groupId,
+          group: data.group,
+          members: data.members || [],
+        })
       } catch (error) {
+        if (cancelled) return
         console.error('Failed to fetch group details', error)
-      } finally {
-        setLoading(false)
+        setGroupData({ groupId, group: null, members: [] })
       }
     }
+
     fetchGroup()
+
+    return () => {
+      cancelled = true
+    }
   }, [groupId])
 
-  if (loading) return <div className="text-center p-8 text-[#776B88]">Loading workspace...</div>
+  const currentGroupData = groupData?.groupId === groupId ? groupData : null
+  if (!currentGroupData) return <div className="text-center p-8 text-[#776B88]">Loading workspace...</div>
+  const { group, members } = currentGroupData
   if (!group) return <div className="text-center p-8 text-red-500">Group not found</div>
 
   const TabContent = tabComponents[tab] || Overview
@@ -108,7 +127,9 @@ export default function GroupWorkspace() {
       </div>
 
       <div className="pt-2">
-        {tab === 'chat' ? <GroupChat groupId={groupId} members={members} /> : <TabContent groupId={groupId} group={group} />}
+        {tab === 'chat'
+          ? <GroupChat groupId={groupId} members={members} />
+          : <TabContent groupId={groupId} group={group} members={members} />}
       </div>
     </div>
   )

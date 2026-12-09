@@ -17,6 +17,7 @@ const auditLogSchema = new mongoose.Schema({
       "file_upload",
       "file_download",
       "file_delete",
+      "file_update",
       "file_share",
       "file_permission_update",
       "file_version_update",

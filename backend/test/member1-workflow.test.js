@@ -7,23 +7,12 @@ import test from 'node:test'
 import bcrypt from 'bcryptjs'
 import mongoose from 'mongoose'
 import User from '../src/models/User.js'
+import {
+  connectTestDatabase,
+  dropTestDatabase,
+} from './helpers/connectTestDatabase.js'
 
 const backendPath = fileURLToPath(new URL('../', import.meta.url))
-const baseMongoUri = process.env.MEMBER1_TEST_MONGO_URI
-const testMongoUri = baseMongoUri
-  ? (() => {
-      const uri = new URL(baseMongoUri)
-      if (
-        !['127.0.0.1', 'localhost', '[::1]'].includes(uri.hostname) ||
-        uri.username ||
-        uri.password
-      ) {
-        throw new Error('MEMBER1_TEST_MONGO_URI must use local MongoDB without credentials')
-      }
-      uri.pathname = `/studysphere_member1_test_${process.pid}_${Date.now()}`
-      return uri.toString()
-    })()
-  : null
 
 const getAvailablePort = async () => {
   const server = net.createServer()
@@ -52,17 +41,28 @@ const runSeed = (mongoUri) =>
   })
 
 test('Member 1 authentication, profile, group, membership, invitation, and leader workflow', {
-  skip: testMongoUri ? false : 'Set MEMBER1_TEST_MONGO_URI to a local MongoDB URI to run the integration workflow',
+  skip: process.env.TEST_MONGO_URI
+    ? false
+    : 'Set TEST_MONGO_URI to a local MongoDB URI with the studysphere_test database',
 }, async (t) => {
-  const mongoConnection = await mongoose.createConnection(testMongoUri, {
-    serverSelectionTimeoutMS: 2000,
-  }).asPromise()
-  await mongoConnection.db.admin().command({ ping: 1 })
-  await mongoConnection.close()
+  let serverProcess
+  let testMongoUri
+  t.after(async () => {
+    try {
+      if (serverProcess?.exitCode === null) {
+        serverProcess.kill()
+        await once(serverProcess, 'close')
+      }
+    } finally {
+      await dropTestDatabase()
+    }
+  })
+
+  testMongoUri = await connectTestDatabase('member1-workflow')
 
   const port = await getAvailablePort()
   const tokenSecret = `member1-test-secret-${process.pid}-${Date.now()}`
-  const serverProcess = spawn(process.execPath, ['src/server.js'], {
+  serverProcess = spawn(process.execPath, ['src/server.js'], {
     cwd: backendPath,
     env: {
       ...process.env,
@@ -90,16 +90,6 @@ test('Member 1 authentication, profile, group, membership, invitation, and leade
     })
     return { status: response.status, json: await response.json() }
   }
-
-  t.after(async () => {
-    if (serverProcess.exitCode === null) {
-      serverProcess.kill()
-      await once(serverProcess, 'close')
-    }
-    const connection = await mongoose.createConnection(testMongoUri).asPromise()
-    await connection.dropDatabase()
-    await connection.close()
-  })
 
   let health
   let connectionError

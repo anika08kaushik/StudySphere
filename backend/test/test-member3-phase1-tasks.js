@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import http from 'node:http'
 import jwt from 'jsonwebtoken'
-import mongoose from 'mongoose'
 import User from '../src/models/User.js'
 import StudyGroup from '../src/models/StudyGroup.js'
 import Membership from '../src/models/Membership.js'
@@ -11,6 +10,7 @@ import Task from '../src/models/Task.js'
 import express from 'express'
 import cors from 'cors'
 import taskRoutes from '../src/routes/taskRoutes.js'
+import { connectTestDatabase, dropTestDatabase } from './helpers/connectTestDatabase.js'
 
 const JWT_SECRET = process.env.JWT_SECRET || 'test_jwt_secret'
 
@@ -24,26 +24,28 @@ test('Member 3 Phase 1: Task Management Backend', async (t) => {
   let tokenLeader
   let tokenStudent
   let tokenOutsider
+  let groupSubject
+  let completedTaskId
 
   t.before(async () => {
-    if (mongoose.connection.readyState !== 1) {
-      await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/studysphere')
-    }
+    await connectTestDatabase('member3-phase1-tasks')
 
-    // Load or create test users
-    leaderUser = await User.findOne({ email: 'leader@test.com' })
-    studentUser = await User.findOne({ email: 'student1@test.com' })
-    outsiderUser = await User.findOneAndUpdate(
-      { email: 'outsider@test.com' },
-      { $set: { name: 'Outsider Test', password: 'hash' } },
-      { returnDocument: 'after', upsert: true }
-    )
-
-    group = await StudyGroup.findOne({ name: 'Machine Learning' })
-    assert.ok(group, 'Machine Learning group should exist from seed')
-
-    // Ensure outsider is NOT a member of this group
-    await Membership.deleteMany({ userId: outsiderUser._id, groupId: group._id })
+    const suffix = `${process.pid}-${Date.now()}`
+    ;[leaderUser, studentUser, outsiderUser] = await User.create([
+      { name: 'Task Test Leader', email: `task-leader-${suffix}@example.test`, password: 'test-password' },
+      { name: 'Task Test Student', email: `task-student-${suffix}@example.test`, password: 'test-password' },
+      { name: 'Task Test Outsider', email: `task-outsider-${suffix}@example.test`, password: 'test-password' },
+    ])
+    group = await StudyGroup.create({
+      name: `Task Test Group ${suffix}`,
+      subjects: ['Mathematics'],
+      createdBy: leaderUser._id,
+    })
+    groupSubject = group.subjects[0]
+    await Membership.create([
+      { userId: leaderUser._id, groupId: group._id, status: 'active', role: 'leader' },
+      { userId: studentUser._id, groupId: group._id, status: 'active' },
+    ])
 
     tokenLeader = jwt.sign({ userId: leaderUser._id, name: leaderUser.name }, JWT_SECRET, { expiresIn: '1d' })
     tokenStudent = jwt.sign({ userId: studentUser._id, name: studentUser.name }, JWT_SECRET, { expiresIn: '1d' })
@@ -62,10 +64,14 @@ test('Member 3 Phase 1: Task Management Backend', async (t) => {
   })
 
   t.after(async () => {
-    if (server) {
-      await new Promise((resolve) => server.close(resolve))
+    try {
+      if (server?.listening) await new Promise((resolve) => server.close(resolve))
+      if (completedTaskId) {
+        await Task.findByIdAndDelete(completedTaskId)
+      }
+    } finally {
+      await dropTestDatabase()
     }
-    await mongoose.disconnect()
   })
 
   const api = async (path, options = {}, token = tokenLeader) => {
@@ -119,6 +125,13 @@ test('Member 3 Phase 1: Task Management Backend', async (t) => {
     })
     assert.equal(res4.status, 400)
     assert.equal(res4.data.success, false)
+
+    const res5 = await api('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Task with invalid subject', groupId: group._id, subject: 'Unknown subject' }),
+    })
+    assert.equal(res5.status, 400)
+    assert.equal(res5.data.success, false)
   })
 
   await t.test('3. POST /api/tasks - Authorization Check (Outsider Forbidden)', async () => {
@@ -144,6 +157,7 @@ test('Member 3 Phase 1: Task Management Backend', async (t) => {
         title: 'Implement Backprop Algorithm',
         description: 'Complete the backpropagation math and unit tests',
         groupId: group._id,
+        subject: groupSubject || undefined,
         assignedTo: studentUser._id,
         status: 'TODO',
         priority: 'HIGH',
@@ -160,6 +174,9 @@ test('Member 3 Phase 1: Task Management Backend', async (t) => {
     assert.equal(res.data.data.title, 'Implement Backprop Algorithm')
     assert.equal(res.data.data.priority, 'HIGH')
     assert.equal(res.data.data.status, 'TODO')
+    assert.equal(res.data.data.subject || '', groupSubject)
+    assert.equal(res.data.data.completedAt, null)
+    assert.equal(res.data.data.completedBy, null)
     assert.equal(res.data.data.checklist.length, 2)
     assert.equal(res.data.data.checklist[0].completed, true)
     assert.equal(res.data.data.assignedTo._id, String(studentUser._id))
@@ -167,6 +184,24 @@ test('Member 3 Phase 1: Task Management Backend', async (t) => {
 
     createdTaskId = res.data.data._id
     assert.ok(createdTaskId, 'Task ID should be present')
+  })
+
+  await t.test('4a. POST /api/tasks - Completed tasks record completion information', async () => {
+    const res = await api('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Completed on creation',
+        groupId: group._id,
+        subject: groupSubject || undefined,
+        status: 'COMPLETED',
+      }),
+    })
+
+    assert.equal(res.status, 201)
+    assert.equal(res.data.data.status, 'COMPLETED')
+    assert.ok(res.data.data.completedAt)
+    assert.equal(res.data.data.completedBy._id, String(leaderUser._id))
+    completedTaskId = res.data.data._id
   })
 
   await t.test('5. GET /api/tasks/:groupId - Retrieve Group Tasks', async () => {
@@ -208,6 +243,36 @@ test('Member 3 Phase 1: Task Management Backend', async (t) => {
     assert.equal(res.data.data.checklist[1].completed, true)
   })
 
+  await t.test('7a. PUT /api/tasks/:taskId - Track completion, preserve it on edits, clear on reopen', async () => {
+    const completed = await api(
+      `/api/tasks/${createdTaskId}`,
+      { method: 'PUT', body: JSON.stringify({ status: 'COMPLETED' }) },
+      tokenStudent,
+    )
+    assert.equal(completed.status, 200)
+    assert.ok(completed.data.data.completedAt)
+    assert.equal(completed.data.data.completedBy._id, String(studentUser._id))
+    const originalCompletedAt = completed.data.data.completedAt
+
+    const edited = await api(
+      `/api/tasks/${createdTaskId}`,
+      { method: 'PUT', body: JSON.stringify({ title: 'Edited while completed' }) },
+      tokenLeader,
+    )
+    assert.equal(edited.status, 200)
+    assert.equal(edited.data.data.completedAt, originalCompletedAt)
+    assert.equal(edited.data.data.completedBy._id, String(studentUser._id))
+
+    const reopened = await api(
+      `/api/tasks/${createdTaskId}`,
+      { method: 'PUT', body: JSON.stringify({ status: 'IN_PROGRESS' }) },
+      tokenLeader,
+    )
+    assert.equal(reopened.status, 200)
+    assert.equal(reopened.data.data.completedAt, null)
+    assert.equal(reopened.data.data.completedBy, null)
+  })
+
   await t.test('8. PUT /api/tasks/:taskId - Validation & Authorization Checks', async () => {
     // Non-member cannot update
     const resForbidden = await api(
@@ -246,4 +311,5 @@ test('Member 3 Phase 1: Task Management Backend', async (t) => {
     const res404 = await api(`/api/tasks/${createdTaskId}`, { method: 'DELETE' }, tokenLeader)
     assert.equal(res404.status, 404)
   })
+
 })

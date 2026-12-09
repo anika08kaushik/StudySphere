@@ -6,6 +6,7 @@ import api from '../services/api'
 import taskService from '../services/taskService'
 import focusService from '../services/focusService'
 import Avatar from '../components/ui/Avatar'
+import PersonalAnalyticsPanel from '../components/analytics/PersonalAnalyticsPanel'
 import FocusReportPanel from '../components/focus/FocusReportPanel'
 
 const formatMinutes = (seconds) => {
@@ -224,6 +225,8 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+
+      <PersonalAnalyticsPanel />
 
       {/* Continue Studying & Campus Board Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

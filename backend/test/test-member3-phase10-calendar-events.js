@@ -5,12 +5,12 @@ import http from 'node:http'
 import express from 'express'
 import cors from 'cors'
 import jwt from 'jsonwebtoken'
-import mongoose from 'mongoose'
 
 import authenticate from '../src/middleware/authMiddleware.js'
 import calendarEventRoutes from '../src/routes/calendarEventRoutes.js'
 import CalendarEvent from '../src/models/CalendarEvent.js'
 import User from '../src/models/User.js'
+import { connectTestDatabase, dropTestDatabase } from './helpers/connectTestDatabase.js'
 
 const JWT_SECRET = process.env.JWT_SECRET
 
@@ -18,28 +18,34 @@ test('Phase 10: persistent calendar events with emoji mood and details', async (
   let httpServer
   let port
   let createdIds = []
-  let userId
-  let user2Id
-  let blindIds = []
-  let user2 = null
+  let user
+  let user2
+
+  t.after(async () => {
+    try {
+      if (httpServer?.listening) await new Promise((resolve) => httpServer.close(resolve))
+    } finally {
+      await dropTestDatabase()
+    }
+  })
 
   // ---- Setup ----
-  if (mongoose.connection.readyState !== 1) {
-    await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/studysphere')
-  }
+  await connectTestDatabase('member3-phase10-calendar')
 
-  const user = await User.findOne({ email: 'leader@test.com' })
-  assert.ok(user, 'Seed user leader@test.com must exist')
-  userId = String(user._id)
-  const token = jwt.sign({ userId, name: user.name }, JWT_SECRET, { expiresIn: '1d' })
+  const suffix = `${process.pid}-${Date.now()}`
+  user = await User.create({
+    name: 'Calendar Test Owner',
+    email: `calendar-owner-${suffix}@example.test`,
+    password: 'test-password',
+  })
+  const token = jwt.sign({ userId: user._id, name: user.name }, JWT_SECRET, { expiresIn: '1d' })
 
   user2 = await User.create({
-    name: 'Phase10 Second',
-    email: `phase10-${Date.now()}@test.com`,
-    password: 'test-pass-1234',
+    name: 'Calendar Test Second User',
+    email: `calendar-second-${suffix}@example.test`,
+    password: 'test-password',
   })
-  user2Id = String(user2._id)
-  const token2 = jwt.sign({ userId: user2Id, name: user2.name }, JWT_SECRET, { expiresIn: '1d' })
+  const token2 = jwt.sign({ userId: user2._id, name: user2.name }, JWT_SECRET, { expiresIn: '1d' })
 
   const app = express()
   app.use(cors())
@@ -61,9 +67,6 @@ test('Phase 10: persistent calendar events with emoji mood and details', async (
   const api2 = call(token2)
 
   try {
-    // Clean leftovers from previous runs for this user
-    await CalendarEvent.deleteMany({ owner: user._id })
-
     const validEvent = {
       title: 'Physics Midterm Study',
       description: 'Chapters 1-5 + lab review',
@@ -190,8 +193,6 @@ test('Phase 10: persistent calendar events with emoji mood and details', async (
         { body: JSON.stringify({ title: 'Refresh Check', date: '2026-12-31', emoji: '🎆' }) },
         'POST'
       )
-      blindIds.push(res.body.data._id)
-
       // simulate a fresh client: just GET again
       const again = await api('/events?from=2026-12-01')
       assert.equal(again.body.data.length, 1)
@@ -199,12 +200,10 @@ test('Phase 10: persistent calendar events with emoji mood and details', async (
       assert.equal(again.body.data[0].emoji, '🎆')
     })
   } finally {
-    // ---- Teardown ----
-    if (createdIds.length > 0) await CalendarEvent.deleteMany({ _id: { $in: createdIds } })
-    if (createdIds.length > 0) await CalendarEvent.deleteMany({ _id: { $in: blindIds } })
-    if (user2) await User.deleteOne({ _id: user2._id })
-    await CalendarEvent.deleteMany({ owner: user._id })
-    httpServer?.close()
-    await mongoose.disconnect()
+    try {
+      if (httpServer?.listening) await new Promise((resolve) => httpServer.close(resolve))
+    } finally {
+      await dropTestDatabase()
+    }
   }
 })

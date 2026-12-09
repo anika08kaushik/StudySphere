@@ -45,7 +45,9 @@ const createSocket = (token, user) => {
   })
 }
 
-test('Comprehensive Dynamic Verification for Member 2 Suite', async (t) => {
+test('Comprehensive Dynamic Verification for Member 2 Suite', {
+  skip: 'Legacy suite targets seeded records on a shared server; disabled until migrated to isolated TEST_MONGO_URI fixtures',
+}, async (t) => {
   let socketA
   let socketB
 

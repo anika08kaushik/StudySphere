@@ -5,6 +5,7 @@ import ChatIntegration from './components/Chat.jsx'
 import './App.css'
 import { AppProvider } from './context/AppContext.jsx'
 import ProtectedRoute from './components/layout/ProtectedRoute.jsx'
+import AdminRoute from './components/layout/AdminRoute.jsx'
 import AppLayout from './components/layout/AppLayout.jsx'
 import LoadingSkeleton from './components/shared/LoadingSkeleton.jsx'
 
@@ -21,6 +22,7 @@ const Calendar = lazy(() => import('./pages/calendar/Calendar.jsx'))
 const Notifications = lazy(() => import('./pages/notifications/Notifications.jsx'))
 const Resources = lazy(() => import('./pages/resources/ResourceLocker.jsx'))
 const Chat = lazy(() => import('./pages/chat/GroupChat.jsx'))
+const AdminUsers = lazy(() => import('./pages/AdminUsers.jsx'))
 
 function App() {
   return (
@@ -46,6 +48,10 @@ function App() {
                 <Route path="/chat/:groupId" element={<ChatIntegration />} />
                 <Route path="/notifications" element={<Notifications />} />
                 <Route path="/profile" element={<Profile />} />
+
+                <Route element={<AdminRoute />}>
+                  <Route path="/admin/users" element={<AdminUsers />} />
+                </Route>
               </Route>
             </Route>
           </Routes>

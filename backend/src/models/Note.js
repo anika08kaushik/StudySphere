@@ -67,6 +67,14 @@ const noteVersionSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    yjsState: {
+      type: Buffer,
+      default: null,
+    },
+    editorFormatVersion: {
+      type: Number,
+      default: 1,
+    },
     summary: {
       type: String,
       default: '',
@@ -149,6 +157,10 @@ const noteSchema = new mongoose.Schema(
     yjsState: {
       type: Buffer,
       default: null,
+    },
+    editorFormatVersion: {
+      type: Number,
+      default: 1,
     },
   },
   { timestamps: true }

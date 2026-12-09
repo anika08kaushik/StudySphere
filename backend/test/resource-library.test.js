@@ -7,13 +7,16 @@ import test from 'node:test'
 import authorizeGroup from '../src/middleware/authzMiddleware.js'
 import AuditLog from '../src/models/AuditLog.js'
 import File from '../src/models/file.js'
-import Folder from '../src/models/Folder.js'
+import Folder from '../src/models/folder.js'
 import Membership from '../src/models/Membership.js'
 import Notification from '../src/models/Notification.js'
 import StudyGroup from '../src/models/StudyGroup.js'
 import User from '../src/models/User.js'
+import { connectTestDatabase, dropTestDatabase } from './helpers/connectTestDatabase.js'
 import fileRoutes from '../src/routes/fileRoutes.js'
 import storageService from '../src/services/storageService.js'
+import { mergeDocumentState } from '../src/services/collaborativeDocumentService.js'
+import validateFile from '../src/services/fileValidationService.js'
 
 const createQuery = (value) => ({
   populate() {
@@ -45,6 +48,7 @@ test('resource routes enforce membership, upload files, and scope previews to th
   const otherGroupId = new mongoose.Types.ObjectId().toString()
   const unauthorizedGroupId = new mongoose.Types.ObjectId().toString()
   const userId = new mongoose.Types.ObjectId().toString()
+  const collaboratorId = new mongoose.Types.ObjectId().toString()
   const previewFileId = new mongoose.Types.ObjectId().toString()
   const savedFiles = new Map()
   const uploadedObjects = []
@@ -124,7 +128,12 @@ test('resource routes enforce membership, upload files, and scope previews to th
   storageService.uploadFile = async (_file, key) => uploadedObjects.push(key)
   storageService.getFile = async (key) => {
     fetchedObjects.push(key)
-    return { Body: { pipe: (response) => response.end('preview-bytes') } }
+    return {
+      Body: {
+        pipe: (response) => response.end('preview-bytes'),
+        transformToString: async () => 'initial markdown',
+      },
+    }
   }
   storageService.deleteFile = async () => {}
 
@@ -155,13 +164,14 @@ test('resource routes enforce membership, upload files, and scope previews to th
   const address = server.address()
   const baseUrl = `http://127.0.0.1:${address.port}/api/files`
   const token = jwt.sign({ userId, email: 'resource-test@example.test' }, testSecret)
-  const request = (path, options = {}) => fetch(`${baseUrl}${path}`, {
+  const requestAs = (requestToken, path, options = {}) => fetch(`${baseUrl}${path}`, {
     ...options,
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${requestToken}`,
       ...options.headers,
     },
   })
+  const request = (path, options = {}) => requestAs(token, path, options)
 
   const filesResponse = await request(`/group/${groupId}`)
   assert.equal(filesResponse.status, 200)
@@ -229,6 +239,70 @@ test('resource routes enforce membership, upload files, and scope previews to th
   assert.equal(unrelatedGroupPreview.status, 404)
   assert.equal((await unrelatedGroupPreview.json()).message, 'File not found in the authorized group')
   assert.deepEqual(fetchedObjects, [previewFile.storageKey])
+
+  const editableFileId = new mongoose.Types.ObjectId().toString()
+  const editableFile = {
+    _id: editableFileId,
+    name: 'study-notes.md',
+    originalName: 'study-notes.md',
+    mimeType: 'text/plain',
+    size: 15,
+    storageKey: 'test/study-notes.md',
+    groupId,
+    uploadedBy: userId,
+    sharedWith: [collaboratorId],
+    permissions: ['view'],
+    version: 1,
+    versionHistory: [],
+    editorFormatVersion: 1,
+    yjsState: null,
+    save: async () => {},
+  }
+  savedFiles.set(editableFileId, editableFile)
+  const collaboratorToken = jwt.sign(
+    { userId: collaboratorId, email: 'collaborator@example.test' },
+    testSecret,
+  )
+
+  const editableDocumentResponse = await requestAs(
+    collaboratorToken,
+    `/${editableFileId}/document?groupId=${groupId}`,
+  )
+  assert.equal(editableDocumentResponse.status, 200)
+
+  const updateBody = {
+    yjsState: mergeDocumentState(null, null, 'updated markdown').state.toString('base64'),
+  }
+  const deniedUpdate = await requestAs(
+    collaboratorToken,
+    `/${editableFileId}/document?groupId=${groupId}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updateBody),
+    },
+  )
+  assert.equal(deniedUpdate.status, 403)
+  assert.equal(uploadedObjects.length, 1)
+
+  editableFile.permissions.push('update')
+  const allowedUpdate = await requestAs(
+    collaboratorToken,
+    `/${editableFileId}/document?groupId=${groupId}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updateBody),
+    },
+  )
+  assert.equal(allowedUpdate.status, 200)
+  assert.equal(uploadedObjects.length, 2)
+  assert.equal(editableFile.version, 2)
+})
+
+test('resource uploads accept supported Markdown MIME types', () => {
+  assert.equal(validateFile({ mimetype: 'text/markdown' }), true)
+  assert.equal(validateFile({ mimetype: 'text/x-markdown' }), true)
 })
 
 test('group authorization rejects missing IDs and records the authorized database group', async () => {
@@ -266,12 +340,10 @@ test('group authorization rejects missing IDs and records the authorized databas
   }
 })
 
-test('resource workflow persists against an isolated local MongoDB with seeded memberships', async (t) => {
-  const mongoUri = `mongodb://127.0.0.1:27017/studysphere_resource_test_${process.pid}_${Date.now()}`
+test('resource workflow persists against an isolated local MongoDB with fixture memberships', async (t) => {
   const previousSecret = process.env.JWT_SECRET
   const testSecret = `resource-db-test-${process.pid}-${Date.now()}`
   process.env.JWT_SECRET = testSecret
-  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 2000 })
 
   const uploadedObjects = []
   const deletedObjects = []
@@ -297,15 +369,22 @@ test('resource workflow persists against an isolated local MongoDB with seeded m
   const server = http.createServer(app)
 
   t.after(async () => {
-    await new Promise((resolve) => server.close(resolve))
-    await mongoose.connection.dropDatabase()
-    await mongoose.disconnect()
-    storageService.uploadFile = originalStorage.uploadFile
-    storageService.getFile = originalStorage.getFile
-    storageService.deleteFile = originalStorage.deleteFile
-    if (previousSecret === undefined) delete process.env.JWT_SECRET
-    else process.env.JWT_SECRET = previousSecret
+    try {
+      if (server.listening) await new Promise((resolve) => server.close(resolve))
+    } finally {
+      try {
+        await dropTestDatabase()
+      } finally {
+        storageService.uploadFile = originalStorage.uploadFile
+        storageService.getFile = originalStorage.getFile
+        storageService.deleteFile = originalStorage.deleteFile
+        if (previousSecret === undefined) delete process.env.JWT_SECRET
+        else process.env.JWT_SECRET = previousSecret
+      }
+    }
   })
+
+  await connectTestDatabase('resource-library')
 
   const member = await User.create({
     name: 'Resource Test Member',
@@ -345,10 +424,22 @@ test('resource workflow persists against an isolated local MongoDB with seeded m
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   const baseUrl = `http://127.0.0.1:${address.port}/api/files`
-  const memberToken = jwt.sign({ userId: String(member._id) }, testSecret)
-  const outsiderToken = jwt.sign({ userId: String(nonMember._id) }, testSecret)
-  const collaboratorToken = jwt.sign({ userId: String(collaborator._id) }, testSecret)
-  const groupMemberToken = jwt.sign({ userId: String(groupMember._id) }, testSecret)
+  const memberToken = jwt.sign(
+    { userId: String(member._id), email: member.email },
+    testSecret,
+  )
+  const outsiderToken = jwt.sign(
+    { userId: String(nonMember._id), email: nonMember.email },
+    testSecret,
+  )
+  const collaboratorToken = jwt.sign(
+    { userId: String(collaborator._id), email: collaborator.email },
+    testSecret,
+  )
+  const groupMemberToken = jwt.sign(
+    { userId: String(groupMember._id), email: groupMember.email },
+    testSecret,
+  )
   const request = (token, path, options = {}) => fetch(`${baseUrl}${path}`, {
     ...options,
     headers: {

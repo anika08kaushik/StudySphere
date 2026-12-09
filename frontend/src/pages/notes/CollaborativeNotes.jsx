@@ -1,18 +1,27 @@
 import { useState, useEffect, useRef } from 'react'
 import * as Y from 'yjs'
 import Avatar from '../../components/ui/Avatar'
+import CollaborativeRichTextEditor from '../../components/CollaborativeRichTextEditor'
 import { useAuth } from '../../hooks/useAuth'
 import { useApp } from '../../context/AppContext'
 import noteService from '../../services/noteService'
+import SocketAwarenessProvider from '../../services/socketAwarenessProvider'
 import socket, {
   connectSocket,
   joinNote,
   leaveNote,
   sendNoteChange,
-  sendNoteCursor,
   sendNoteComment,
   sendNoteVersion,
 } from '../../services/socket'
+import {
+  decodeYjsUpdate,
+  encodeYjsUpdate,
+} from '../../services/collaborativeDocument'
+import {
+  seedRichTextDocument,
+  serializeRichTextYDoc,
+} from '../../services/tiptapDocument'
 
 export default function CollaborativeNotes({ groupId = 'g1' }) {
   const { user } = useAuth()
@@ -26,12 +35,17 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
   const [notesList, setNotesList] = useState([])
   const [title, setTitle] = useState('Convolutional Neural Networks (CNN) Notes')
   const [content, setContent] = useState('')
+  const [document, setDocument] = useState(null)
+  const [documentNoteId, setDocumentNoteId] = useState(null)
+  const [provider, setProvider] = useState(null)
+  const [awarenessUsers, setAwarenessUsers] = useState([])
   const [userRole, setUserRole] = useState('editor') // 'owner', 'editor', 'viewer'
   const [saveStatus, setSaveStatus] = useState('Saved to cloud')
+  const [isEditing, setIsEditing] = useState(false)
+  const [collaborationError, setCollaborationError] = useState('')
 
   // Collaborators & Cursors
   const [collaborators, setCollaborators] = useState([])
-  const [activePeerCursor, setActivePeerCursor] = useState(null)
 
   // Modals & Drawers
   const [showHistory, setShowHistory] = useState(false)
@@ -50,16 +64,19 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
 
   // Yjs Document Reference for local CRDT state
   const ydocRef = useRef(null)
-  const ytextRef = useRef(null)
-  const textareaRef = useRef(null)
   const saveTimeoutRef = useRef(null)
-  const isRemoteUpdateRef = useRef(false)
+  const dirtyRef = useRef(false)
+  const titleRef = useRef(title)
+  const userRoleRef = useRef(userRole)
+  const isEditingRef = useRef(isEditing)
 
-  // Initialize Yjs doc
   useEffect(() => {
-    ydocRef.current = new Y.Doc()
-    ytextRef.current = ydocRef.current.getText('content')
-  }, [])
+    titleRef.current = title
+  }, [title])
+
+  useEffect(() => {
+    isEditingRef.current = isEditing
+  }, [isEditing])
 
   // Fetch real group notes list from backend
   useEffect(() => {
@@ -81,75 +98,231 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
   // Load note and register real-time sockets
   useEffect(() => {
     if (!activeNoteId) return undefined
+    let cancelled = false
+    let activeDoc
+    let activeProvider
+
+    const saveDocument = async () => {
+      if (!activeDoc || !dirtyRef.current || userRoleRef.current === 'viewer') return
+      dirtyRef.current = false
+      try {
+        const response = await noteService.updateNote(activeNoteId, {
+          title: titleRef.current,
+          content: serializeRichTextYDoc(activeDoc),
+          yjsState: encodeYjsUpdate(Y.encodeStateAsUpdate(activeDoc)),
+          editorFormatVersion: 2,
+        })
+        const savedState = response.data?.data?.yjsState
+        if (savedState && !cancelled) {
+          Y.applyUpdate(activeDoc, decodeYjsUpdate(savedState), 'remote')
+        }
+        setSaveStatus('Saved to cloud')
+        setCollaborationError('')
+      } catch (error) {
+        dirtyRef.current = true
+        setSaveStatus('Save failed')
+        setCollaborationError(error.response?.data?.message || error.message || 'Could not save this note.')
+      }
+    }
+
+    const scheduleSave = () => {
+      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
+      saveTimeoutRef.current = setTimeout(saveDocument, 700)
+    }
+
+    const handleYjsUpdate = (update, origin) => {
+      if (cancelled || !activeDoc) return
+      const nextContent = serializeRichTextYDoc(activeDoc)
+      setContent(nextContent)
+      if (origin !== 'remote') {
+        sendNoteChange(
+          activeNoteId,
+          nextContent,
+          encodeYjsUpdate(update)
+        )
+        setSaveStatus('Syncing & saving...')
+      }
+      if (userRoleRef.current !== 'viewer') {
+        dirtyRef.current = true
+        scheduleSave()
+      }
+    }
+
+    const initializeDocument = async ({
+      yjsState,
+      content: initialContent = '',
+      editorFormatVersion = 1,
+      joinRoom = false,
+    }) => {
+      let candidateDoc = new Y.Doc()
+      if (yjsState) Y.applyUpdate(candidateDoc, decodeYjsUpdate(yjsState), 'initial')
+
+      let markdown = initialContent
+      if (editorFormatVersion < 2) {
+        seedRichTextDocument(candidateDoc, markdown)
+        if (userRoleRef.current !== 'viewer') {
+          const migration = await noteService.updateNote(activeNoteId, {
+            content: markdown,
+            yjsState: encodeYjsUpdate(Y.encodeStateAsUpdate(candidateDoc)),
+            editorFormatVersion: 2,
+            migrateEditor: true,
+          })
+          const canonicalState = migration.data?.data?.yjsState
+          candidateDoc.destroy()
+          candidateDoc = new Y.Doc()
+          if (canonicalState) {
+            Y.applyUpdate(candidateDoc, decodeYjsUpdate(canonicalState), 'initial')
+          }
+          markdown = migration.data?.data?.content || markdown
+        }
+      } else if (!yjsState && markdown) {
+        seedRichTextDocument(candidateDoc, markdown)
+      }
+
+      if (cancelled) {
+        candidateDoc.destroy()
+        return
+      }
+
+      activeDoc?.off('update', handleYjsUpdate)
+      activeProvider?.destroy()
+      activeDoc?.destroy()
+      activeDoc = candidateDoc
+      activeDoc.on('update', handleYjsUpdate)
+      ydocRef.current = activeDoc
+      setDocument(activeDoc)
+      setDocumentNoteId(activeNoteId)
+      setContent(serializeRichTextYDoc(activeDoc) || markdown)
+
+      activeProvider = new SocketAwarenessProvider({
+        socket,
+        ydoc: activeDoc,
+        documentId: activeNoteId,
+        type: 'note',
+        user: {
+          id: String(currentUserId),
+          name: currentUserName,
+          color: '#9B7EDB',
+          isEditing: isEditingRef.current && userRoleRef.current !== 'viewer',
+        },
+      })
+      setProvider(activeProvider)
+      if (joinRoom) {
+        connectSocket(user)
+        joinNote(activeNoteId)
+      }
+      activeProvider.syncLocalState()
+    }
+
     const fetchNoteData = async () => {
       try {
         const res = await noteService.getNote(activeNoteId)
+        if (cancelled) return
         const note = res.data?.data
         if (note) {
           setTitle(note.title)
-          setContent(note.content || '')
           setVersions(note.versions || [])
           setComments(note.comments || [])
+          setIsEditing(false)
+          setCollaborationError('')
 
           // Determine user permission
           const ownerId = String(note.permissions?.owner || note.author || '')
           const editors = (note.permissions?.editors || []).map(String)
           const viewers = (note.permissions?.viewers || []).map(String)
 
+          let resolvedRole
           if (String(currentUserId) === ownerId) {
-            setUserRole('owner')
+            resolvedRole = 'owner'
           } else if (editors.includes(String(currentUserId))) {
-            setUserRole('editor')
+            resolvedRole = 'editor'
           } else if (viewers.includes(String(currentUserId))) {
-            setUserRole('viewer')
+            resolvedRole = 'viewer'
           } else {
-            setUserRole(note.permissions?.defaultAccess || 'editor')
+            resolvedRole = note.permissions?.defaultAccess || 'editor'
           }
+          userRoleRef.current = resolvedRole
+          setUserRole(resolvedRole)
+          await initializeDocument({
+            yjsState: note.yjsState,
+            content: note.content || '',
+            editorFormatVersion: note.editorFormatVersion || 1,
+            joinRoom: true,
+          })
         }
       } catch (err) {
-        console.warn('Using local note fallback:', err.message)
+        if (!cancelled) {
+          setCollaborationError(err.response?.data?.message || err.message || 'Could not load this note.')
+          console.error('Could not load collaborative note:', err)
+        }
       }
     }
 
     fetchNoteData()
-    connectSocket(user)
-    joinNote(activeNoteId)
 
     // Socket Event Listeners
-    const handleRemoteChange = ({ noteId, content: remoteContent, userName, cursor }) => {
-      if (noteId !== activeNoteId) return
-      isRemoteUpdateRef.current = true
-      setContent(remoteContent)
-      if (cursor) setActivePeerCursor({ userName, cursor })
+    const handleRemoteChange = ({ noteId, update, userName, title: remoteTitle }) => {
+      if (String(noteId) !== String(activeNoteId) || !activeDoc) return
+      if (typeof remoteTitle === 'string') {
+        setTitle(remoteTitle)
+        titleRef.current = remoteTitle
+      }
+      if (update) Y.applyUpdate(activeDoc, decodeYjsUpdate(update), 'remote')
       setSaveStatus(`Updated by ${userName}`)
       setTimeout(() => {
-        isRemoteUpdateRef.current = false
-        setSaveStatus('Saved to cloud')
+        if (!cancelled) setSaveStatus('Saved to cloud')
       }, 1000)
     }
 
     const handlePresenceUpdate = ({ noteId, collaborators: peerList }) => {
-      if (noteId === activeNoteId) {
+      if (String(noteId) === String(activeNoteId)) {
         setCollaborators(peerList)
-      }
-    }
-
-    const handleCursorUpdate = ({ noteId, userName, cursor }) => {
-      if (noteId === activeNoteId) {
-        setActivePeerCursor({ userName, cursor })
+        const currentUserPresence = peerList.find(
+          (collaborator) => String(collaborator.userId) === String(currentUserId)
+        )
+        if (currentUserPresence) {
+          activeProvider?.updateUser({
+            id: String(currentUserId),
+            name: currentUserName,
+            color: currentUserPresence.color,
+            isEditing: isEditingRef.current && userRoleRef.current !== 'viewer',
+          })
+        }
       }
     }
 
     const handleCommentBroadcast = ({ noteId, comment }) => {
-      if (noteId === activeNoteId) {
+      if (String(noteId) === String(activeNoteId)) {
         setComments((prev) => [...prev, comment])
       }
     }
 
-    const handleVersionSynced = ({ noteId, action, version, content: restoredContent, modifiedByName }) => {
-      if (noteId === activeNoteId) {
-        if (restoredContent !== undefined) {
-          setContent(restoredContent)
+    const handleVersionSynced = ({
+      noteId,
+      action,
+      version,
+      content: restoredContent,
+      yjsState,
+      editorFormatVersion,
+      title: restoredTitle,
+      modifiedByName,
+    }) => {
+      if (String(noteId) === String(activeNoteId)) {
+        if (typeof restoredTitle === 'string') {
+          setTitle(restoredTitle)
+          titleRef.current = restoredTitle
+        }
+        if (yjsState) {
+          if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
+          saveTimeoutRef.current = null
+          dirtyRef.current = false
+          initializeDocument({
+            yjsState,
+            content: restoredContent || '',
+            editorFormatVersion: editorFormatVersion || 1,
+          }).catch((error) => {
+            setCollaborationError(error.response?.data?.message || error.message || 'Could not restore this note.')
+          })
         }
         setSaveStatus(`${action}: ${version} by ${modifiedByName}`)
         // Refresh versions list
@@ -159,85 +332,106 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
       }
     }
 
+    const handleNoteError = ({ noteId, message }) => {
+      if (String(noteId) === String(activeNoteId)) setCollaborationError(message)
+    }
+
     socket.on('note:remote_change', handleRemoteChange)
     socket.on('note:presence_update', handlePresenceUpdate)
-    socket.on('note:cursor_update', handleCursorUpdate)
     socket.on('note:comment_broadcast', handleCommentBroadcast)
     socket.on('note:version_synced', handleVersionSynced)
+    socket.on('note:error', handleNoteError)
 
     return () => {
+      cancelled = true
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current)
+        saveTimeoutRef.current = null
+      }
+      if (
+        dirtyRef.current &&
+        userRoleRef.current !== 'viewer' &&
+        activeDoc &&
+        ydocRef.current === activeDoc
+      ) {
+        dirtyRef.current = false
+        noteService.updateNote(activeNoteId, {
+          title: titleRef.current,
+          content: serializeRichTextYDoc(activeDoc),
+          yjsState: encodeYjsUpdate(Y.encodeStateAsUpdate(activeDoc)),
+          editorFormatVersion: 2,
+        }).catch((error) => {
+          console.error('Could not save collaborative note on close:', error)
+        })
+      }
       socket.off('note:remote_change', handleRemoteChange)
       socket.off('note:presence_update', handlePresenceUpdate)
-      socket.off('note:cursor_update', handleCursorUpdate)
       socket.off('note:comment_broadcast', handleCommentBroadcast)
       socket.off('note:version_synced', handleVersionSynced)
+      socket.off('note:error', handleNoteError)
+      activeProvider?.destroy()
       leaveNote(activeNoteId)
-    }
-  }, [activeNoteId, currentUserId, user])
-
-  // Handle local text editing
-  const handleContentChange = (e) => {
-    if (userRole === 'viewer') return
-    const newText = e.target.value
-    setContent(newText)
-    setSaveStatus('Syncing & saving...')
-
-    // Calculate cursor line number
-    const selStart = e.target.selectionStart
-    const lineNum = newText.slice(0, selStart).split('\n').length
-    const cursorDesc = `Line ${lineNum}`
-
-    // Real-time broadcast to peers
-    sendNoteChange(activeNoteId, newText, null, cursorDesc)
-
-    // Debounced database save
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
-    saveTimeoutRef.current = setTimeout(async () => {
-      try {
-        await noteService.updateNote(activeNoteId, { title, content: newText })
-        setSaveStatus('Saved to cloud')
-      } catch {
-        setSaveStatus('Saved locally')
+      activeDoc?.destroy()
+      if (ydocRef.current === activeDoc) {
+        ydocRef.current = null
       }
-    }, 1000)
-  }
+    }
+  }, [activeNoteId, currentUserId, currentUserName, user])
 
   // Handle title change
   const handleTitleChange = (e) => {
-    if (userRole === 'viewer') return
+    if (userRole === 'viewer' || !isEditing) return
     const newTitle = e.target.value
     setTitle(newTitle)
-    noteService.updateNote(activeNoteId, { title: newTitle }).catch(() => {})
-  }
-
-  // Formatting buttons
-  const insertFormatting = (prefix, suffix = '') => {
-    if (userRole === 'viewer') return
-    const textarea = textareaRef.current
-    if (!textarea) return
-
-    const start = textarea.selectionStart
-    const end = textarea.selectionEnd
-    const selected = content.substring(start, end)
-    const replacement = `${prefix}${selected || 'text'}${suffix}`
-
-    const updated = content.substring(0, start) + replacement + content.substring(end)
-    setContent(updated)
-    sendNoteChange(activeNoteId, updated, null, `Line ${content.slice(0, start).split('\n').length}`)
+    noteService.updateNote(activeNoteId, { title: newTitle })
+      .then(() => {
+        sendNoteChange(
+          activeNoteId,
+          serializeRichTextYDoc(ydocRef.current),
+          null,
+          null,
+          newTitle
+        )
+      })
+      .catch((error) => {
+        setCollaborationError(error.response?.data?.message || error.message || 'Could not save the note title.')
+      })
   }
 
   // Version snapshot creation
   const handleCreateVersion = async () => {
     const summary = newVersionSummary.trim() || `Snapshot by ${currentUserName}`
+    const currentDoc = ydocRef.current
+    if (!currentDoc) {
+      setCollaborationError('Wait for the note to finish loading before saving a version.')
+      return
+    }
+
     try {
+      const saved = await noteService.updateNote(activeNoteId, {
+        title: titleRef.current,
+        content: serializeRichTextYDoc(currentDoc),
+        yjsState: encodeYjsUpdate(Y.encodeStateAsUpdate(currentDoc)),
+        editorFormatVersion: 2,
+      })
+      const savedState = saved.data?.data?.yjsState
+      if (savedState) {
+        Y.applyUpdate(currentDoc, decodeYjsUpdate(savedState), 'remote')
+      }
+      const snapshotContent = serializeRichTextYDoc(currentDoc)
       const res = await noteService.createVersion(activeNoteId, summary)
       if (res.data?.data) {
         setVersions((prev) => [res.data.data, ...prev])
-        sendNoteVersion(activeNoteId, 'Created snapshot', res.data.data.version, content)
+        sendNoteVersion(
+          activeNoteId,
+          'Created snapshot',
+          res.data.data.version,
+          snapshotContent
+        )
       }
       setNewVersionSummary('')
     } catch (err) {
-      console.error('Failed to create version:', err)
+      setCollaborationError(err.response?.data?.message || err.message || 'Could not save this version.')
     }
   }
 
@@ -252,7 +446,15 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
       if (restored) {
         setTitle(restored.title)
         setContent(restored.content)
-        sendNoteVersion(activeNoteId, 'Rolled back to', version.version, restored.content)
+        sendNoteVersion(
+          activeNoteId,
+          'Rolled back to',
+          version.version,
+          restored.content,
+          restored.yjsState,
+          restored.title,
+          restored.editorFormatVersion || 1
+        )
         setSaveStatus(`Restored to ${version.version}`)
       }
     } catch (err) {
@@ -343,6 +545,20 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
     URL.revokeObjectURL(url)
   }
 
+  const activeAwarenessUsers = documentNoteId === activeNoteId
+    ? awarenessUsers.length > 0
+      ? awarenessUsers
+      : collaborators.map((collaborator) => ({
+        id: collaborator.userId,
+        name: collaborator.userName,
+        color: collaborator.color,
+        isEditing: false,
+      }))
+    : []
+  const currentAwarenessUser = awarenessUsers.find(
+    (collaborator) => String(collaborator.id) === String(currentUserId)
+  )
+
   return (
     <div className="space-y-5 max-w-6xl mx-auto">
       {/* View Only Warning Banner if Viewer */}
@@ -356,6 +572,11 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
           <span className="text-[10px] uppercase font-extrabold bg-amber-200 px-2 py-0.5 rounded-lg">Viewer</span>
         </div>
       )}
+      {collaborationError && (
+        <p role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700">
+          {collaborationError}
+        </p>
+      )}
 
       {/* Top Header Card */}
       <div className="card-soft p-5 bg-white border-[#E8E0F2] flex flex-wrap items-center justify-between gap-4">
@@ -365,7 +586,7 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
             <input
               type="text"
               value={title}
-              disabled={userRole === 'viewer'}
+              disabled={userRole === 'viewer' || !isEditing}
               onChange={handleTitleChange}
               className="text-lg font-bold text-[#493A63] border-b border-transparent hover:border-[#E8E0F2] focus:border-[#9B7EDB] focus:outline-none bg-transparent transition-all"
             />
@@ -389,14 +610,6 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
             </span>
             <span>•</span>
             <span>Yjs Real-Time CRDT Synced</span>
-            {activePeerCursor && (
-              <>
-                <span>•</span>
-                <span className="text-[#9B7EDB] font-bold">
-                  {activePeerCursor.userName} is editing ({activePeerCursor.cursor})
-                </span>
-              </>
-            )}
           </div>
         </div>
 
@@ -404,23 +617,38 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
         <div className="flex items-center gap-3">
           {/* Active Collaborator Avatars */}
           <div className="flex items-center -space-x-2 mr-2">
-            {(collaborators.length > 0
-              ? collaborators
-              : [
-                  { userId: 'u1', userName: 'You' },
-                  { userId: 'u2', userName: 'Rahul' },
-                  { userId: 'u3', userName: 'Anika' },
-                ]
-            ).map((c, i) => (
+            {activeAwarenessUsers.map((collaborator) => (
               <div
-                key={c.userId || i}
-                title={`${c.userName} (Active Editor)`}
+                key={collaborator.id}
+                title={`${collaborator.name} · ${collaborator.isEditing ? 'Editing' : 'Online'}`}
                 className="ring-2 ring-white rounded-full transition-transform hover:scale-110"
+                style={{ boxShadow: `0 0 0 2px ${collaborator.color}` }}
               >
-                <Avatar name={c.userName} size="sm" />
+                <Avatar name={collaborator.name} size="sm" />
               </div>
             ))}
           </div>
+          <div className="flex flex-wrap gap-1.5" aria-label="Collaborator editing status">
+            {activeAwarenessUsers.map((collaborator) => (
+              <span
+                key={`status-${collaborator.id}`}
+                className="rounded-full border px-2 py-1 text-[10px] font-semibold text-[#493A63]"
+                style={{ borderColor: collaborator.color }}
+              >
+                {collaborator.name} · {collaborator.isEditing ? 'editing' : 'online'}
+              </span>
+            ))}
+          </div>
+
+          {userRole !== 'viewer' && (
+            <button
+              type="button"
+              onClick={() => setIsEditing((editing) => !editing)}
+              className="px-3.5 py-1.5 rounded-xl bg-[#9B7EDB] hover:bg-[#7A58C1] text-white text-xs font-bold"
+            >
+              {isEditing ? 'Done editing' : 'Edit'}
+            </button>
+          )}
 
           <button
             onClick={() => setShowComments(!showComments)}
@@ -472,49 +700,28 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
             showComments || showHistory ? 'lg:col-span-3' : 'lg:col-span-4'
           }`}
         >
-          {/* Toolbar (Only enabled for editors/owner) */}
-          <div className="flex flex-wrap items-center gap-1.5 pb-3 border-b border-[#E8E0F2] text-xs">
-            {[
-              { label: 'H1', action: () => insertFormatting('# ', '\n') },
-              { label: 'H2', action: () => insertFormatting('## ', '\n') },
-              { label: 'B', action: () => insertFormatting('**', '**') },
-              { label: 'I', action: () => insertFormatting('*', '*') },
-              { label: 'List', action: () => insertFormatting('- ', '') },
-              { label: 'Checklist', action: () => insertFormatting('- [ ] ', '') },
-              { label: 'Code', action: () => insertFormatting('```\n', '\n```') },
-              { label: 'Quote', action: () => insertFormatting('> ', '') },
-            ].map((tool) => (
-              <button
-                key={tool.label}
-                disabled={userRole === 'viewer'}
-                onClick={tool.action}
-                className="px-2.5 py-1 rounded-lg bg-[#F8F5FF] hover:bg-[#E9DFFF] disabled:opacity-40 border border-[#E8E0F2] font-bold text-[#493A63] transition-colors"
-              >
-                {tool.label}
-              </button>
-            ))}
-
-            <div className="ml-auto flex items-center gap-2 text-[11px] text-[#776B88]">
-              {userRole === 'viewer' ? (
-                <span className="italic">Read Only</span>
-              ) : (
-                <span>Yjs CRDT synchronized keystrokes</span>
-              )}
-            </div>
+          <div className="text-[11px] text-[#776B88]">
+            {userRole === 'viewer'
+              ? 'Read-only access'
+              : isEditing
+                ? 'Collaborative editing enabled'
+                : 'Select Edit to make changes'}
           </div>
-
-          {/* Collaborative Textarea */}
-          <div className="relative">
-            <textarea
-              ref={textareaRef}
-              value={content}
-              readOnly={userRole === 'viewer'}
-              onChange={handleContentChange}
-              rows={20}
-              placeholder="Start drafting shared notes with your study group in real-time..."
-              className="w-full p-4 rounded-2xl bg-[#F8F5FF] border border-[#E8E0F2] text-[#493A63] font-mono text-xs leading-relaxed focus:outline-none focus:border-[#9B7EDB] focus:bg-white transition-all resize-y"
+          {document && provider && documentNoteId === activeNoteId && (
+            <CollaborativeRichTextEditor
+              ydoc={document}
+              provider={provider}
+              user={{
+                id: String(currentUserId),
+                name: currentAwarenessUser?.name || currentUserName,
+                color: currentAwarenessUser?.color || '#9B7EDB',
+              }}
+              editable={userRole !== 'viewer' && isEditing}
+              label={`${title} shared note editor`}
+              onContentChange={setContent}
+              onAwarenessUsersChange={setAwarenessUsers}
             />
-          </div>
+          )}
         </div>
 
         {/* Side Panel: Versions Drawer */}

@@ -51,7 +51,9 @@ const createSocket = (token, user) => {
   })
 }
 
-test('Comprehensive Checklist Verification (Student Lounge, Notifications, Security)', async (t) => {
+test('Comprehensive Checklist Verification (Student Lounge, Notifications, Security)', {
+  skip: 'Legacy suite targets seeded records on a shared server; disabled until migrated to isolated TEST_MONGO_URI fixtures',
+}, async (t) => {
   let socketA
   let socketB
 

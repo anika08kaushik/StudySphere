@@ -12,6 +12,30 @@ const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id)
 
 const POPULATE_FIELDS = 'name email profilePhoto'
 
+const normalizeGroupSubject = (subject, group) => {
+  if (subject === undefined || subject === null || subject === '') {
+    return { valid: true, value: null }
+  }
+  if (typeof subject !== 'string') {
+    return { valid: false, value: null }
+  }
+
+  const normalizedSubject = subject.trim()
+  if (!normalizedSubject) {
+    return { valid: true, value: null }
+  }
+
+  const matchingSubject = (group.subjects || []).find(
+    (groupSubject) =>
+      typeof groupSubject === 'string' &&
+      groupSubject.trim().toLowerCase() === normalizedSubject.toLowerCase(),
+  )
+
+  return matchingSubject
+    ? { valid: true, value: matchingSubject.trim() }
+    : { valid: false, value: null }
+}
+
 // GET /api/tasks (optionally with ?groupId=...)
 export const getTasks = async (request, response) => {
   try {
@@ -49,6 +73,7 @@ export const getTasks = async (request, response) => {
       const tasks = await Task.find({ groupId })
         .populate('assignedTo', POPULATE_FIELDS)
         .populate('createdBy', POPULATE_FIELDS)
+        .populate('completedBy', POPULATE_FIELDS)
         .sort({ createdAt: -1 })
 
       return response.status(200).json({
@@ -64,6 +89,7 @@ export const getTasks = async (request, response) => {
     const tasks = await Task.find({ groupId: { $in: groupIds } })
       .populate('assignedTo', POPULATE_FIELDS)
       .populate('createdBy', POPULATE_FIELDS)
+      .populate('completedBy', POPULATE_FIELDS)
       .sort({ createdAt: -1 })
 
     return response.status(200).json({
@@ -110,6 +136,7 @@ export const getTasksByGroup = async (request, response) => {
       const tasks = await Task.find({ groupId: identifier })
         .populate('assignedTo', POPULATE_FIELDS)
         .populate('createdBy', POPULATE_FIELDS)
+        .populate('completedBy', POPULATE_FIELDS)
         .sort({ createdAt: -1 })
 
       return response.status(200).json({
@@ -122,6 +149,7 @@ export const getTasksByGroup = async (request, response) => {
     const task = await Task.findById(identifier)
       .populate('assignedTo', POPULATE_FIELDS)
       .populate('createdBy', POPULATE_FIELDS)
+      .populate('completedBy', POPULATE_FIELDS)
 
     if (task) {
       const membership = await Membership.findOne({
@@ -171,6 +199,7 @@ export const getTask = async (request, response) => {
     const task = await Task.findById(taskId)
       .populate('assignedTo', POPULATE_FIELDS)
       .populate('createdBy', POPULATE_FIELDS)
+      .populate('completedBy', POPULATE_FIELDS)
 
     if (!task) {
       return response.status(404).json({
@@ -214,6 +243,7 @@ export const createTask = async (request, response) => {
       description,
       groupId,
       assignedTo,
+      subject,
       status,
       priority,
       deadline,
@@ -255,6 +285,14 @@ export const createTask = async (request, response) => {
       return response.status(403).json({
         success: false,
         message: 'You are not an active member of this study group',
+      })
+    }
+
+    const normalizedSubject = normalizeGroupSubject(subject, group)
+    if (!normalizedSubject.valid) {
+      return response.status(400).json({
+        success: false,
+        message: 'Subject must belong to the selected study group',
       })
     }
 
@@ -308,13 +346,17 @@ export const createTask = async (request, response) => {
         })).filter((item) => Boolean(item.text))
       : []
 
+    const taskStatus = status || 'TODO'
     const task = await Task.create({
       title: title.trim(),
       description: description ? description.trim() : '',
+      subject: normalizedSubject.value,
       groupId,
       createdBy: userId,
       assignedTo: effectiveAssignedTo,
-      status: status || 'TODO',
+      status: taskStatus,
+      completedAt: taskStatus === 'COMPLETED' ? new Date() : null,
+      completedBy: taskStatus === 'COMPLETED' ? userId : null,
       priority: priority || 'MEDIUM',
       deadline: parsedDeadline,
       checklist: normalizedChecklist,
@@ -324,6 +366,7 @@ export const createTask = async (request, response) => {
     const populatedTask = await Task.findById(task._id)
       .populate('assignedTo', POPULATE_FIELDS)
       .populate('createdBy', POPULATE_FIELDS)
+      .populate('completedBy', POPULATE_FIELDS)
 
     // Log Activity
     createActivity({
@@ -401,6 +444,7 @@ export const updateTask = async (request, response) => {
       title,
       description,
       assignedTo,
+      subject,
       status,
       priority,
       deadline,
@@ -424,6 +468,25 @@ export const updateTask = async (request, response) => {
       updates.description = typeof description === 'string' ? description.trim() : ''
     }
 
+    if (subject !== undefined) {
+      const group = await StudyGroup.findById(task.groupId)
+      if (!group) {
+        return response.status(404).json({
+          success: false,
+          message: 'Study group not found',
+        })
+      }
+
+      const normalizedSubject = normalizeGroupSubject(subject, group)
+      if (!normalizedSubject.valid) {
+        return response.status(400).json({
+          success: false,
+          message: 'Subject must belong to the selected study group',
+        })
+      }
+      updates.subject = normalizedSubject.value
+    }
+
     if (status !== undefined) {
       const validStatuses = ['TODO', 'IN_PROGRESS', 'REVIEW', 'COMPLETED']
       if (!validStatuses.includes(status)) {
@@ -433,6 +496,14 @@ export const updateTask = async (request, response) => {
         })
       }
       updates.status = status
+
+      if (status === 'COMPLETED' && task.status !== 'COMPLETED') {
+        updates.completedAt = new Date()
+        updates.completedBy = userId
+      } else if (status !== 'COMPLETED' && task.status === 'COMPLETED') {
+        updates.completedAt = null
+        updates.completedBy = null
+      }
     }
 
     if (priority !== undefined) {
@@ -506,6 +577,7 @@ export const updateTask = async (request, response) => {
     )
       .populate('assignedTo', POPULATE_FIELDS)
       .populate('createdBy', POPULATE_FIELDS)
+      .populate('completedBy', POPULATE_FIELDS)
 
     // Activity logging on status update
     if (status && status !== task.status) {

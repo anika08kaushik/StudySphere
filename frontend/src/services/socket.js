@@ -22,6 +22,8 @@ const socket = io(
 )
 
 let currentActiveGroup = null
+let currentActiveNote = null
+let currentResourceDocument = null
 
 export const connectSocket = (userOverride, tokenOverride) => {
   const token =
@@ -52,6 +54,8 @@ export const connectSocket = (userOverride, tokenOverride) => {
 
 export const disconnectSocket = () => {
   currentActiveGroup = null
+  currentActiveNote = null
+  currentResourceDocument = null
   if (socket.connected) {
     socket.disconnect()
   }
@@ -61,6 +65,12 @@ export const disconnectSocket = () => {
 socket.on('connect', () => {
   if (currentActiveGroup) {
     socket.emit('group:join', currentActiveGroup)
+  }
+  if (currentResourceDocument) {
+    socket.emit('resource-doc:join', { fileId: currentResourceDocument })
+  }
+  if (currentActiveNote) {
+    socket.emit('note:join', { noteId: currentActiveNote })
   }
 })
 
@@ -109,19 +119,52 @@ export const reactToMessage = (groupId, messageId, emoji) => {
 
 // Collaborative Notes Real-Time Sockets
 export const joinNote = (noteId) => {
-  socket.emit('note:join', { noteId: String(noteId) })
+  if (!noteId) return
+  currentActiveNote = String(noteId)
+  socket.emit('note:join', { noteId: currentActiveNote })
 }
 
 export const leaveNote = (noteId) => {
-  socket.emit('note:leave', { noteId: String(noteId) })
+  const activeNoteId = String(noteId)
+  if (currentActiveNote === activeNoteId) currentActiveNote = null
+  socket.emit('note:leave', { noteId: activeNoteId })
 }
 
-export const sendNoteChange = (noteId, content, update = null, cursor = null) => {
+export const sendNoteChange = (noteId, content, update = null, cursor = null, title = null) => {
   socket.emit('note:change', {
     noteId: String(noteId),
     content,
     update,
     cursor,
+    title,
+  })
+}
+
+export const joinResourceDocument = (fileId) => {
+  if (!fileId) return
+  currentResourceDocument = String(fileId)
+  if (socket.connected) {
+    socket.emit('resource-doc:join', { fileId: currentResourceDocument })
+  }
+}
+
+export const leaveResourceDocument = (fileId) => {
+  const resourceId = String(fileId)
+  if (currentResourceDocument === resourceId) currentResourceDocument = null
+  if (socket.connected) {
+    socket.emit('resource-doc:leave', { fileId: resourceId })
+  }
+}
+
+export const sendResourceDocumentUpdate = (fileId, update) => {
+  socket.emit('resource-doc:update', { fileId: String(fileId), update })
+}
+
+export const sendResourceDocumentCursor = (fileId, cursor, selection) => {
+  socket.emit('resource-doc:cursor', {
+    fileId: String(fileId),
+    cursor,
+    selection,
   })
 }
 
@@ -140,12 +183,23 @@ export const sendNoteComment = (noteId, comment) => {
   })
 }
 
-export const sendNoteVersion = (noteId, action, version, content) => {
+export const sendNoteVersion = (
+  noteId,
+  action,
+  version,
+  content,
+  yjsState = null,
+  title = null,
+  editorFormatVersion = 1
+) => {
   socket.emit('note:version_update', {
     noteId: String(noteId),
     action,
     version,
     content,
+    yjsState,
+    title,
+    editorFormatVersion,
   })
 }
 

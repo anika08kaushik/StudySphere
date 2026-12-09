@@ -31,7 +31,9 @@ const createSocket = (token, user) => {
   })
 }
 
-test('Real-time Dynamic Messaging Pipeline and Mentions Verification', async (t) => {
+test('Real-time Dynamic Messaging Pipeline and Mentions Verification', {
+  skip: 'Legacy suite targets seeded records on a shared server; disabled until migrated to isolated TEST_MONGO_URI fixtures',
+}, async (t) => {
   let socketJojo
   let socketAnika
 

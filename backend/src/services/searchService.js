@@ -1,5 +1,5 @@
 import File from "../models/file.js";
-import Folder from "../models/Folder.js";
+import Folder from "../models/folder.js";
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

@@ -14,6 +14,11 @@ const focusSessionSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    subject: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     startTime: {
       type: Date,
       required: true,
@@ -70,5 +75,6 @@ focusSessionSchema.index(
 )
 focusSessionSchema.index({ user: 1, startTime: -1 })
 focusSessionSchema.index({ groupId: 1, createdAt: -1 })
+focusSessionSchema.index({ groupId: 1, sessionType: 1, status: 1, startTime: 1 })
 
 export default mongoose.model('FocusSession', focusSessionSchema)

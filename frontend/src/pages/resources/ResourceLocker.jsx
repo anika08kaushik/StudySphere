@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import fileService from '../../services/fileService'
 import groupService from '../../services/groupService'
+import CollaborativeDocumentEditor from '../../components/CollaborativeDocumentEditor'
 
 const FILE_ICONS = {
   pdf: { icon: '📄', bg: 'bg-rose-50', text: 'text-rose-600', border: 'border-rose-200' },
@@ -32,6 +33,10 @@ const describeRequestError = async (label, error) => {
   return `${label}${status ? ` (HTTP ${status})` : ''}: ${message}`
 }
 
+const isEditableTextResource = (file) =>
+  /\.(md|markdown|txt)$/i.test(file?.originalName || file?.name || '') ||
+  ['text/markdown', 'text/x-markdown'].includes(file?.mimeType)
+
 export default function ResourceLocker({ groupId }) {
   const [availableGroups, setAvailableGroups] = useState([])
   const [selectedGroupId, setSelectedGroupId] = useState(groupId || '')
@@ -48,6 +53,7 @@ export default function ResourceLocker({ groupId }) {
   const [previewFile, setPreviewFile] = useState(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
+  const [editingDocument, setEditingDocument] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
 
@@ -181,6 +187,7 @@ export default function ResourceLocker({ groupId }) {
   }
 
   const handlePreviewFile = async (file) => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl)
     setPreviewFile(file)
     setPreviewUrl('')
     setPreviewLoading(true)
@@ -213,6 +220,7 @@ export default function ResourceLocker({ groupId }) {
     if (previewUrl) URL.revokeObjectURL(previewUrl)
     setPreviewFile(null)
     setPreviewUrl('')
+    setEditingDocument(false)
   }
 
   const filteredFiles = (searchResults ?? fileList).filter((f) => {
@@ -227,52 +235,54 @@ export default function ResourceLocker({ groupId }) {
       <div className="card-soft p-6 bg-white border-[#E8E0F2] flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-
-      {!groupId && availableGroups.length > 0 && (
-        <div className="flex items-center gap-3">
-          <label htmlFor="resource-group" className="text-xs font-bold text-[#776B88]">Study group</label>
-          <select
-            id="resource-group"
-            value={selectedGroupId}
-            onChange={(e) => {
-              setLoading(true)
-              setFileList([])
-              setFolders([])
-              setSearchResults(null)
-              setSearchError('')
-              setSearch('')
-              setSelectedGroupId(e.target.value)
-              setActiveFolder(null)
-            }}
-            className="px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-white text-[#493A63] font-semibold text-sm focus:outline-none focus:border-[#9B7EDB]"
-          >
-            {availableGroups.map((group) => {
-              return <option key={group._id} value={group._id}>{group.name}</option>
-            })}
-          </select>
-        </div>
-      )}
-
-      {!groupId && !loading && !error && availableGroups.length === 0 && (
-        <div className="card-soft p-8 text-center bg-white border-[#E8E0F2]">
-          <p className="text-sm font-semibold text-[#776B88]">Join or create a study group to use the resource library.</p>
-        </div>
-      )}
             <span className="text-xl">📁</span>
             <h1 className="text-xl font-bold text-[#493A63]">Campus Resource Library</h1>
           </div>
           <p className="text-xs text-[#776B88] mt-1">Access notes, lecture slides, past exams, and cheat sheets</p>
         </div>
 
-        <button
-          onClick={() => { setUploadError(''); setShowUploadModal(true) }}
-          disabled={!activeGroupId}
-          className="px-5 py-2.5 rounded-xl bg-[#9B7EDB] hover:bg-[#7A58C1] text-white font-bold text-sm shadow-xs transition-all flex items-center gap-2"
-        >
-          <span>📤</span>
-          <span>Upload Resource</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          {!groupId && availableGroups.length > 0 && (
+            <div className="flex items-center gap-3">
+              <label htmlFor="resource-group" className="text-xs font-bold text-[#776B88]">Study group</label>
+              <select
+                id="resource-group"
+                value={selectedGroupId}
+                onChange={(e) => {
+                  setLoading(true)
+                  setFileList([])
+                  setFolders([])
+                  setSearchResults(null)
+                  setSearchError('')
+                  setSearch('')
+                  setSelectedGroupId(e.target.value)
+                  setActiveFolder(null)
+                }}
+                className="px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-white text-[#493A63] font-semibold text-sm focus:outline-none focus:border-[#9B7EDB]"
+              >
+                {availableGroups.map((group) => (
+                  <option key={group._id} value={group._id}>{group.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <button
+            onClick={() => { setUploadError(''); setShowUploadModal(true) }}
+            disabled={!activeGroupId}
+            className="px-5 py-2.5 rounded-xl bg-[#9B7EDB] hover:bg-[#7A58C1] text-white font-bold text-sm shadow-xs transition-all flex items-center gap-2"
+          >
+            <span>📤</span>
+            <span>Upload Resource</span>
+          </button>
+        </div>
       </div>
+
+      {!groupId && !loading && !error && availableGroups.length === 0 && (
+        <div className="card-soft p-8 text-center bg-white border-[#E8E0F2]">
+          <p className="text-sm font-semibold text-[#776B88]">Join or create a study group to use the resource library.</p>
+        </div>
+      )}
 
       {/* Folders & Search Row */}
       <div className="space-y-4">
@@ -444,7 +454,18 @@ export default function ResourceLocker({ groupId }) {
       {/* File Preview Modal */}
       {previewFile && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 pb-24 md:pb-4 bg-[#493A63]/30 backdrop-blur-sm">
-          <div className="card-soft p-6 bg-white border-[#E8E0F2] max-w-lg w-full max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl">
+          <div className={`card-soft p-6 bg-white border-[#E8E0F2] ${editingDocument ? 'max-w-5xl' : 'max-w-lg'} w-full max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl`}>
+            {editingDocument ? (
+              <CollaborativeDocumentEditor
+                file={previewFile}
+                groupId={activeGroupId}
+                onClose={() => {
+                  setEditingDocument(false)
+                  handlePreviewFile(previewFile)
+                }}
+              />
+            ) : (
+              <>
             <div className="flex items-center justify-between pb-3 border-b border-[#E8E0F2]">
               <div className="flex items-center gap-2">
                 <span>📄</span>
@@ -474,6 +495,15 @@ export default function ResourceLocker({ groupId }) {
             </div>
 
             <div className="flex items-center justify-end gap-2">
+              {isEditableTextResource(previewFile) && (
+                <button
+                  onClick={() => setEditingDocument(true)}
+                  disabled={previewLoading || !previewUrl}
+                  className="px-5 py-2 rounded-xl border border-[#9B7EDB] text-[#493A63] font-bold text-xs disabled:opacity-50"
+                >
+                  Edit collaboratively
+                </button>
+              )}
               <button
                 onClick={closePreview}
                 className="px-5 py-2 rounded-xl bg-[#9B7EDB] text-white font-bold text-xs shadow-xs"
@@ -481,6 +511,8 @@ export default function ResourceLocker({ groupId }) {
                 Close Preview
               </button>
             </div>
+              </>
+            )}
           </div>
         </div>
       )}

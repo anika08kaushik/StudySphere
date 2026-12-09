@@ -81,6 +81,16 @@ const fileSchema = new mongoose.Schema(
         comment: String,
       },
     ],
+
+    yjsState: {
+      type: Buffer,
+      default: null,
+    },
+
+    editorFormatVersion: {
+      type: Number,
+      default: 1,
+    },
   },
   {
     timestamps: true,
