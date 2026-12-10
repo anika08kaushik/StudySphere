@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import fileService from '../../services/fileService'
 import groupService from '../../services/groupService'
-import CollaborativeDocumentEditor from '../../components/CollaborativeDocumentEditor'
+import DocumentViewer from './DocumentViewer'
 
 const FILE_ICONS = {
   pdf: { icon: '📄', bg: 'bg-rose-50', text: 'text-rose-600', border: 'border-rose-200' },
@@ -33,9 +33,15 @@ const describeRequestError = async (label, error) => {
   return `${label}${status ? ` (HTTP ${status})` : ''}: ${message}`
 }
 
-const isEditableTextResource = (file) =>
-  /\.(md|markdown|txt)$/i.test(file?.originalName || file?.name || '') ||
-  ['text/markdown', 'text/x-markdown'].includes(file?.mimeType)
+const isSummarizableResource = (file) =>
+  /\.(pdf|docx|txt|md|markdown)$/i.test(file?.originalName || file?.name || '') ||
+  [
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'text/plain',
+    'text/markdown',
+    'text/x-markdown',
+  ].includes(String(file?.mimeType || '').toLowerCase())
 
 export default function ResourceLocker({ groupId }) {
   const [availableGroups, setAvailableGroups] = useState([])
@@ -51,9 +57,7 @@ export default function ResourceLocker({ groupId }) {
   const [search, setSearch] = useState('')
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [previewFile, setPreviewFile] = useState(null)
-  const [previewUrl, setPreviewUrl] = useState('')
-  const [previewLoading, setPreviewLoading] = useState(false)
-  const [editingDocument, setEditingDocument] = useState(false)
+  const [viewerInitialTab, setViewerInitialTab] = useState('preview')
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
 
@@ -186,41 +190,38 @@ export default function ResourceLocker({ groupId }) {
     }
   }
 
-  const handlePreviewFile = async (file) => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl)
+  const handleOpenDocument = (file, initialTab = 'preview') => {
+    setViewerInitialTab(initialTab)
     setPreviewFile(file)
-    setPreviewUrl('')
-    setPreviewLoading(true)
-    try {
-      const response = await fileService.getFileMeta(file._id, activeGroupId)
-      setPreviewUrl(URL.createObjectURL(response.data))
-    } catch (previewError) {
-      setError(await describeRequestError('Preview request', previewError))
-      setPreviewFile(null)
-    } finally {
-      setPreviewLoading(false)
-    }
+    setError('')
   }
 
-  const handleDownloadFile = async (file) => {
-    try {
-      const response = await fileService.downloadFile(file._id, activeGroupId)
-      const downloadUrl = URL.createObjectURL(response.data)
-      const link = document.createElement('a')
-      link.href = downloadUrl
-      link.download = file.originalName || file.name
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000)
-    } catch (downloadError) {
-      setError(await describeRequestError('Download request', downloadError))
-    }
-  }
+  const handleSummaryUpdated = useCallback((fileId, nextSummary) => {
+    setFileList((prev) =>
+      prev.map((item) =>
+        item._id === fileId
+          ? {
+              ...item,
+              aiSummary: nextSummary,
+              aiSummaryVersion: nextSummary?.meta?.version ?? item.version ?? 1,
+            }
+          : item
+      )
+    )
+    setPreviewFile((prev) =>
+      prev && prev._id === fileId
+        ? {
+            ...prev,
+            aiSummary: nextSummary,
+            aiSummaryVersion: nextSummary?.meta?.version ?? prev.version ?? 1,
+          }
+        : prev
+    )
+  }, [])
 
   const closePreview = () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl)
     setPreviewFile(null)
-    setPreviewUrl('')
-    setEditingDocument(false)
+    setViewerInitialTab('preview')
   }
 
   const filteredFiles = (searchResults ?? fileList).filter((f) => {
@@ -356,7 +357,7 @@ export default function ResourceLocker({ groupId }) {
           return (
             <div
               key={f._id}
-              onClick={() => handlePreviewFile(f)}
+              onClick={() => handleOpenDocument(f, 'preview')}
               className="card-soft p-4 bg-white border-[#E8E0F2] hover:border-[#9B7EDB] transition-all flex items-center justify-between gap-4 cursor-pointer group"
             >
               <div className="flex items-center gap-3.5 min-w-0">
@@ -368,14 +369,30 @@ export default function ResourceLocker({ groupId }) {
                     {f.name}
                   </h4>
                   <p className="text-xs text-[#776B88] mt-0.5">
-                    {typeof f.size === 'number' ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : f.size || '2.4 MB'} • {fileType?.toUpperCase()} • Uploaded by {f.uploadedBy?.name || f.uploadedBy || 'Student'}
+                    {typeof f.size === 'number' ? `${(f.size / (1024 * 1024)).toFixed(2)} MB` : f.size || 'Unknown size'} • {fileType?.toUpperCase()} • Uploaded by {f.uploadedBy?.name || f.uploadedBy || 'Student'}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {isSummarizableResource(f) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleOpenDocument(f, 'summary')
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#F3ECFE] hover:bg-[#E9DFFF] text-[#7A58C1] border border-[#C9B8E8] text-xs font-bold transition-all"
+                  >
+                    ✨ AI Summary
+                  </button>
+                )}
                 <button
-                  onClick={() => handlePreviewFile(f)}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    handleOpenDocument(f, 'preview')
+                  }}
                   className="px-3.5 py-1.5 rounded-xl bg-[#F8F5FF] hover:bg-[#E9DFFF] text-[#493A63] border border-[#E8E0F2] text-xs font-bold transition-all"
                 >
                   Preview
@@ -451,68 +468,19 @@ export default function ResourceLocker({ groupId }) {
         </div>
       )}
 
-      {/* File Preview Modal */}
+      {/* Document Viewer Modal (Preview, AI Summary, Collaborative Edit) */}
       {previewFile && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 pb-24 md:pb-4 bg-[#493A63]/30 backdrop-blur-sm">
-          <div className={`card-soft p-6 bg-white border-[#E8E0F2] ${editingDocument ? 'max-w-5xl' : 'max-w-lg'} w-full max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl`}>
-            {editingDocument ? (
-              <CollaborativeDocumentEditor
-                file={previewFile}
-                groupId={activeGroupId}
-                onClose={() => {
-                  setEditingDocument(false)
-                  handlePreviewFile(previewFile)
-                }}
-              />
-            ) : (
-              <>
-            <div className="flex items-center justify-between pb-3 border-b border-[#E8E0F2]">
-              <div className="flex items-center gap-2">
-                <span>📄</span>
-                <h2 className="text-base font-bold text-[#493A63]">{previewFile.name}</h2>
-              </div>
-              <button onClick={closePreview} className="text-[#776B88] font-bold">
-                ✕
-              </button>
-            </div>
-
-            <div className="py-8 text-center space-y-3 bg-[#F8F5FF] rounded-2xl border border-[#E8E0F2] my-4">
-              {previewLoading && <p className="text-xs text-[#776B88] font-semibold">Retrieving resource...</p>}
-              {!previewLoading && previewUrl && previewFile.mimeType === 'application/pdf' && (
-                <iframe src={previewUrl} title={previewFile.name} className="w-full h-96 rounded-xl" />
-              )}
-              {!previewLoading && previewUrl && previewFile.mimeType?.startsWith('image/') && (
-                <img src={previewUrl} alt={previewFile.name} className="max-h-96 max-w-full mx-auto rounded-xl" />
-              )}
-              {!previewLoading && previewUrl && !previewFile.mimeType?.startsWith('image/') && previewFile.mimeType !== 'application/pdf' && (
-                <p className="text-xs text-[#776B88] font-semibold">Resource retrieved and ready to download.</p>
-              )}
-              {previewUrl && (
-                <button onClick={() => handleDownloadFile(previewFile)} className="inline-block text-[11px] text-[#9B7EDB] font-bold hover:underline">
-                  Download {previewFile.name}
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2">
-              {isEditableTextResource(previewFile) && (
-                <button
-                  onClick={() => setEditingDocument(true)}
-                  disabled={previewLoading || !previewUrl}
-                  className="px-5 py-2 rounded-xl border border-[#9B7EDB] text-[#493A63] font-bold text-xs disabled:opacity-50"
-                >
-                  Edit collaboratively
-                </button>
-              )}
-              <button
-                onClick={closePreview}
-                className="px-5 py-2 rounded-xl bg-[#9B7EDB] text-white font-bold text-xs shadow-xs"
-              >
-                Close Preview
-              </button>
-            </div>
-              </>
-            )}
+          <div className="card-soft p-6 bg-white border-[#E8E0F2] max-w-4xl w-full max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl">
+            <DocumentViewer
+              key={`${previewFile._id}-${viewerInitialTab}`}
+              file={previewFile}
+              groupId={activeGroupId}
+              initialTab={viewerInitialTab}
+              onClose={closePreview}
+              onSummaryUpdated={handleSummaryUpdated}
+              onFileChanged={() => loadResources(activeGroupId, () => false)}
+            />
           </div>
         </div>
       )}

@@ -21,6 +21,7 @@ const auditLogSchema = new mongoose.Schema({
       "file_share",
       "file_permission_update",
       "file_version_update",
+      "file_summarize",
       "folder_create",
       "folder_delete",
       "folder_rename",

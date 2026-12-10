@@ -52,6 +52,9 @@ const fileService = {
 
   updateVersion: (id, groupId, comment) =>
     api.post(`/files/${id}/version`, { comment }, { params: { groupId } }),
+
+  summarizeFile: (id, groupId, options = {}) =>
+    api.post(`/files/${id}/summarize`, options, { params: { groupId } }),
 }
 
 export default fileService

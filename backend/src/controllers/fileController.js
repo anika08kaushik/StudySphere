@@ -12,6 +12,14 @@ import {
   withDocumentLock,
 } from "../services/collaborativeDocumentService.js";
 import { createNotification } from "../services/notificationService.js";
+import {
+  DocumentExtractionError,
+  extractTextFromStoredFile,
+} from "../services/documentExtractionService.js";
+import {
+  AISummaryError,
+  summarizeDocumentText,
+} from "../services/aiSummaryService.js";
 
 const getAuthorizedGroupId = (request) => request.authorizedGroupId;
 const MAX_EDITABLE_DOCUMENT_SIZE = 1024 * 1024;
@@ -427,6 +435,9 @@ const updateCollaborativeDocumentOperation = async (request, response) => {
       file.yjsState = Buffer.from(yjsState, "base64");
       file.editorFormatVersion = 2;
       file.version += 1;
+      file.aiSummary = null;
+      file.aiSummaryVersion = null;
+      file.aiSummaryGeneratedAt = null;
       file.versionHistory.push({
         version: file.version,
         uploadedBy: request.user.userId || request.user.id,
@@ -492,6 +503,9 @@ const updateCollaborativeDocumentOperation = async (request, response) => {
       );
       file.size = contents.length;
       file.version += 1;
+      file.aiSummary = null;
+      file.aiSummaryVersion = null;
+      file.aiSummaryGeneratedAt = null;
       file.versionHistory.push({
         version: file.version,
         uploadedBy: request.user.userId || request.user.id,
@@ -842,6 +856,9 @@ export const updateFileVersion = async (request, response) => {
 
     const version = (file.version || 1) + 1;
     file.version = version;
+    file.aiSummary = null;
+    file.aiSummaryVersion = null;
+    file.aiSummaryGeneratedAt = null;
     file.versionHistory.push({
       version,
       uploadedBy: request.user.userId,
@@ -875,6 +892,100 @@ export const updateFileVersion = async (request, response) => {
     return response.status(500).json({
       success: false,
       message: error.message || "Failed to update file version",
+    });
+  }
+};
+
+export const summarizeFile = async (request, response) => {
+  try {
+    const file = await findAuthorizedFile(request);
+    if (!file) {
+      return response.status(404).json({
+        success: false,
+        message: "File not found in the authorized group",
+      });
+    }
+    if (!canPerformFileAction(request, file, "view")) {
+      return response.status(403).json({
+        success: false,
+        message: "You do not have permission to summarize this resource",
+      });
+    }
+
+    const currentVersion = file.version || 1;
+    const forceRegenerate = Boolean(request.body?.forceRegenerate);
+    if (
+      !forceRegenerate &&
+      file.aiSummary &&
+      file.aiSummaryVersion === currentVersion
+    ) {
+      return response.status(200).json({
+        success: true,
+        message: "Summary retrieved from cache",
+        data: {
+          ...file.aiSummary,
+          cached: true,
+          version: currentVersion,
+        },
+      });
+    }
+
+    const extracted = await extractTextFromStoredFile(file);
+    const generatedSummary = await summarizeDocumentText({
+      text: extracted.text,
+      fileName: file.originalName || file.name,
+      format: extracted.format,
+    });
+
+    const summaryData = {
+      ...generatedSummary,
+      meta: {
+        ...generatedSummary.meta,
+        wordCount: extracted.wordCount,
+        pageCount: extracted.pageCount,
+        version: currentVersion,
+      },
+    };
+
+    file.aiSummary = summaryData;
+    file.aiSummaryVersion = currentVersion;
+    file.aiSummaryGeneratedAt = new Date();
+    if (typeof file.save === "function") {
+      await file.save();
+    }
+
+    await recordAudit(
+      request,
+      "file_summarize",
+      "file",
+      file._id,
+      file.groupId,
+      `AI summary generated for: ${file.originalName}`,
+    ).catch((auditError) => {
+      console.warn("Audit log skipped for summarizeFile:", auditError.message);
+    });
+
+    return response.status(200).json({
+      success: true,
+      message: "Summary generated successfully",
+      data: {
+        ...summaryData,
+        cached: false,
+        version: currentVersion,
+      },
+    });
+  } catch (error) {
+    if (error instanceof DocumentExtractionError || error instanceof AISummaryError) {
+      return response.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    console.error("Summarize file error:", error);
+    return response.status(500).json({
+      success: false,
+      message: error.message || "Failed to generate document summary",
     });
   }
 };

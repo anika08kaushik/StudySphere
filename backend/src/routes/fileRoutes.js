@@ -12,6 +12,7 @@ import {
   shareFile,
   updatePermissions,
   updateFileVersion,
+  summarizeFile,
 } from "../controllers/fileController.js";
 import searchService from "../services/searchService.js";
 import upload from "../middleware/uploadMiddleware.js";
@@ -123,6 +124,14 @@ router.post(
   authenticate,
   authorizeGroup,
   updateFileVersion,
+);
+
+// AI summarization
+router.post(
+  "/:id/summarize",
+  authenticate,
+  authorizeGroup,
+  summarizeFile,
 );
 
 export default router;
