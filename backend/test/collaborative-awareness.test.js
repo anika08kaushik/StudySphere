@@ -3,6 +3,7 @@ import test from 'node:test'
 import mongoose from 'mongoose'
 import File from '../src/models/file.js'
 import Membership from '../src/models/Membership.js'
+import Note from '../src/models/Note.js'
 import registerNotesSocket from '../src/sockets/notesSocket.js'
 import registerResourceDocumentSocket from '../src/sockets/resourceDocumentSocket.js'
 import { mergeDocumentState } from '../src/services/collaborativeDocumentService.js'
@@ -26,23 +27,58 @@ const createSocket = () => {
   return { socket, handlers, broadcasts }
 }
 
-test('note awareness updates relay independently of cursor events', async () => {
-  const { socket, handlers, broadcasts } = createSocket()
-  const io = { to: () => ({ emit: () => {} }) }
-  registerNotesSocket(io, socket)
-
-  assert.equal(handlers.has('note:awareness'), true)
-  await handlers.get('note:join')({ noteId: 'note-group-default' })
-  handlers.get('note:awareness')({
-    noteId: 'note-group-default',
-    clientId: 123,
-    update: 'AQID',
+test('note awareness updates relay independently of cursor events after access is verified', async () => {
+  const originalReadyState = mongoose.connection.readyState
+  const originalFindById = Note.findById
+  const originalMembershipFindOne = Membership.findOne
+  const userId = new mongoose.Types.ObjectId().toString()
+  const noteId = new mongoose.Types.ObjectId().toString()
+  const groupId = new mongoose.Types.ObjectId()
+  const note = {
+    _id: noteId,
+    groupId,
+    author: userId,
+    permissions: { owner: userId, defaultAccess: 'editor', editors: [], viewers: [] },
+  }
+  mongoose.connection.readyState = 1
+  Note.findById = () => ({
+    select() {
+      return this
+    },
+    lean: async () => note,
+  })
+  Membership.findOne = () => ({
+    select() {
+      return this
+    },
+    lean: async () => ({ _id: new mongoose.Types.ObjectId() }),
   })
 
-  assert.equal(
-    broadcasts.some(({ event }) => event === 'note:awareness_update'),
-    true
-  )
+  const { socket, handlers, broadcasts } = createSocket()
+  socket.user = { userId, name: 'Student A' }
+  const io = { to: () => ({ emit: () => {} }) }
+
+  try {
+    registerNotesSocket(io, socket)
+
+    assert.equal(handlers.has('note:awareness'), true)
+    await handlers.get('note:join')({ noteId })
+    handlers.get('note:awareness')({
+      noteId,
+      clientId: 123,
+      update: 'AQID',
+    })
+
+    assert.equal(
+      broadcasts.some(({ event }) => event === 'note:awareness_update'),
+      true
+    )
+    handlers.get('disconnecting')()
+  } finally {
+    mongoose.connection.readyState = originalReadyState
+    Note.findById = originalFindById
+    Membership.findOne = originalMembershipFindOne
+  }
 })
 
 test('resource awareness updates relay independently of cursor events', () => {

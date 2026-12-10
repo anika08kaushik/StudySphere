@@ -1,27 +1,35 @@
 import { useState, useEffect } from 'react'
-import { activities as initialActivities } from '../../../mock/activities'
 import activityService from '../../../services/activityService'
 
 export default function Activity({ groupId }) {
-  const [activityList, setActivityList] = useState(initialActivities)
+  const [activityList, setActivityList] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
   useEffect(() => {
+    let cancelled = false
     const fetchActivities = async () => {
+      setLoading(true)
+      setError('')
+      setActivityList([])
       try {
         const response = await activityService.getActivities(groupId)
         const data = response.data?.data
-        if (Array.isArray(data) && data.length > 0) {
-          setActivityList(data)
-        }
+        if (!Array.isArray(data)) throw new Error('The activity response was invalid.')
+        if (!cancelled) setActivityList(data)
       } catch (err) {
-        console.warn('Using local activity feed:', err.message)
+        if (!cancelled) {
+          setError(err.response?.data?.message || err.message || 'Unable to load group activity.')
+        }
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
 
     fetchActivities()
+    return () => {
+      cancelled = true
+    }
   }, [groupId])
 
   const getActionIcon = (type) => {
@@ -59,6 +67,10 @@ export default function Activity({ groupId }) {
       <div className="space-y-3">
         {loading ? (
           <div className="p-6 text-center text-xs font-semibold text-[#776B88]">Loading activity stream...</div>
+        ) : error ? (
+          <div role="alert" className="p-6 text-center text-xs font-semibold text-rose-700">{error}</div>
+        ) : activityList.length === 0 ? (
+          <div className="p-6 text-center text-xs font-semibold text-[#776B88]">No group activity yet.</div>
         ) : (
           activityList.map((a) => (
             <div

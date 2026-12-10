@@ -16,7 +16,6 @@ export const createActivity = async ({
   action,
   target = '',
   targetId = null,
-  metadata = {},
   io = globalIo,
 }) => {
   try {
@@ -25,30 +24,18 @@ export const createActivity = async ({
     }
 
     const effectiveUser = userId || user || null
-    let activityObj = null
-
-    if (mongoose.connection.readyState === 1) {
-      activityObj = await Activity.create({
-        user: effectiveUser,
-        userName,
-        groupId: groupId || null,
-        type,
-        action,
-        target: target || (targetId ? String(targetId) : ''),
-      })
-    } else {
-      activityObj = {
-        _id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        user: effectiveUser,
-        userName,
-        groupId: groupId ? String(groupId) : null,
-        type,
-        action,
-        target: target || (targetId ? String(targetId) : ''),
-        metadata,
-        createdAt: new Date().toISOString(),
-      }
+    if (mongoose.connection.readyState !== 1) {
+      throw new Error('Database connection unavailable')
     }
+
+    const activityObj = await Activity.create({
+      user: effectiveUser,
+      userName,
+      groupId: groupId || null,
+      type,
+      action,
+      target: target || (targetId ? String(targetId) : ''),
+    })
 
     // Real-time broadcast
     const socketServer = io || globalIo
@@ -56,7 +43,6 @@ export const createActivity = async ({
       if (groupId) {
         socketServer.to(String(groupId)).emit('activity:new', activityObj)
       }
-      socketServer.emit('activity:broadcast', activityObj)
     }
 
     return activityObj

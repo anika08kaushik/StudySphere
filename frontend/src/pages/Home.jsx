@@ -1,9 +1,7 @@
 import { lazy, Suspense, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { motion } from 'motion/react'
-import Button from '../components/ui/Button'
 import FadeIn from '../components/motion/FadeIn'
-import AnimatedCounter from '../components/motion/AnimatedCounter'
 import TiltCard from '../components/motion/TiltCard'
 import Stagger, { StaggerItem } from '../components/motion/Stagger'
 import SceneErrorBoundary from '../components/shared/SceneErrorBoundary'
@@ -11,13 +9,6 @@ import SceneErrorBoundary from '../components/shared/SceneErrorBoundary'
 const SceneContainer = lazy(() => import('../components/three/SceneContainer'))
 const ParticleField = lazy(() => import('../components/three/ParticleField'))
 const FloatingObjects = lazy(() => import('../components/three/FloatingObjects'))
-
-const studentNodes = [
-  { name: 'AK', x: '18%', y: '28%', delay: 0 },
-  { name: 'RS', x: '78%', y: '22%', delay: 0.5 },
-  { name: 'RP', x: '12%', y: '65%', delay: 1 },
-  { name: 'KM', x: '82%', y: '60%', delay: 1.5 },
-]
 
 const features = [
   {
@@ -113,56 +104,6 @@ export default function Home() {
           <HeroScene mouse={mouseRef} />
         </div>
 
-        {/* Mobile floating nodes */}
-        <div className="absolute inset-0 md:hidden opacity-80">
-          {studentNodes.map((node, i) => (
-            <motion.div
-              key={i}
-              className="absolute w-10 h-10 rounded-full flex items-center justify-center text-xs font-extrabold shadow-sm bg-[#7A58C1] text-white border border-[#9B7EDB]"
-              style={{
-                left: node.x,
-                top: node.y,
-              }}
-              animate={{
-                y: [0, -15, 0],
-              }}
-              transition={{
-                duration: 4 + i,
-                repeat: Infinity,
-                ease: 'easeInOut',
-                delay: node.delay,
-              }}
-            >
-              {node.name}
-            </motion.div>
-          ))}
-        </div>
-
-        {/* Floating student nodes (desktop) - Purple boxes with white text */}
-        {studentNodes.map((node, i) => (
-          <motion.div
-            key={i}
-            className="absolute z-10 hidden md:flex items-center justify-center"
-            style={{ left: node.x, top: node.y }}
-            initial={{ opacity: 0, scale: 0 }}
-            animate={{
-              opacity: 1,
-              scale: 1,
-              y: [0, -10, 0],
-            }}
-            transition={{
-              opacity: { delay: 0.8 + node.delay, duration: 0.5 },
-              scale: { delay: 0.8 + node.delay, duration: 0.5, type: 'spring' },
-              y: { delay: 1.5 + node.delay, duration: 4 + i, repeat: Infinity, ease: 'easeInOut' },
-            }}
-          >
-            <div className="w-12 h-12 rounded-2xl flex items-center justify-center text-xs font-black bg-[#7A58C1] text-white shadow-md border border-[#9B7EDB]">
-              {node.name}
-            </div>
-          </motion.div>
-        ))}
-
-
         {/* Hero Text */}
         <div className="relative z-20 text-center max-w-3xl pt-10">
           <motion.div
@@ -204,31 +145,6 @@ export default function Home() {
             </Link>
           </motion.div>
 
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.8, delay: 1.5 }}
-            className="flex items-center justify-center gap-6 mt-14"
-          >
-            <div className="flex items-center gap-2">
-              <div className="flex -space-x-2">
-                {['AK', 'RS', 'RP'].map((initials, i) => (
-                  <div
-                    key={i}
-                    className="w-8 h-8 rounded-full bg-[#E9DFFF] border border-[#C9B8E8] flex items-center justify-center text-[10px] font-black text-[#271C38]"
-                  >
-                    {initials}
-                  </div>
-                ))}
-              </div>
-              <span className="text-xs text-[#4D3F61] font-extrabold">
-                <AnimatedCounter target={2400} className="text-[#271C38] font-black" />+ active students
-              </span>
-            </div>
-            <div className="flex items-center gap-1 text-xs font-extrabold text-[#4D3F61]">
-              <span>⭐ 4.9 rating</span>
-            </div>
-          </motion.div>
         </div>
       </section>
 
@@ -260,11 +176,11 @@ export default function Home() {
         </Stagger>
       </section>
 
-      {/* Social Proof */}
+      {/* Call to action */}
       <section className="relative z-10 py-16 px-6 md:px-10">
         <FadeIn className="text-center max-w-3xl mx-auto card-soft p-10 bg-white border-[#E8E0F2]">
           <h2 className="text-2xl md:text-3xl font-black text-[#271C38] mb-3">
-            Join <AnimatedCounter target={2400} className="text-[#7A58C1]" />+ campus students
+            Build your study routine
           </h2>
           <p className="text-[#4D3F61] text-xs font-bold max-w-md mx-auto mb-6">
             StudySphere is where students come to focus, collaborate, and achieve their academic goals together.

@@ -39,7 +39,10 @@ export const createTestMongoUri = (suiteName) => {
     throw new Error('A test suite name is required')
   }
 
-  uri.pathname = `/${TEST_DATABASE_BASE}_${safeSuiteName}_${process.pid}_${randomUUID().replace(/-/g, '')}`
+  const uniqueSuffix = `${process.pid}_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+  const maxSuiteNameLength = 63 - TEST_DATABASE_BASE.length - uniqueSuffix.length - 2
+  const databaseName = `${TEST_DATABASE_BASE}_${safeSuiteName.slice(0, maxSuiteNameLength)}_${uniqueSuffix}`
+  uri.pathname = `/${databaseName}`
   return uri.toString()
 }
 

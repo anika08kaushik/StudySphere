@@ -13,7 +13,7 @@ const collaboratorsByFile = new Map()
 const getRoomName = (fileId) => `resource-doc:${fileId}`
 
 const getCollaborator = (socket, fileId) => {
-  const userId = socket.user?.userId || socket.id
+  const userId = socket.user.userId
   const userName = socket.user?.name || 'Student'
   const usedColors = Array.from(collaboratorsByFile.get(fileId)?.entries() || [])
     .filter(([socketId]) => socketId !== socket.id)

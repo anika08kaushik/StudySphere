@@ -1,44 +1,48 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import Avatar from '../../components/ui/Avatar'
-import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../hooks/useAuth'
 import api from '../../services/api'
 import chatService from '../../services/chatService'
 import socket, {
   connectSocket,
-  disconnectSocket,
   joinGroup,
   leaveGroup,
   sendMessage,
   emitTyping,
   reactToMessage,
 } from '../../services/socket'
-import { messages as initialMockMessages } from '../../mock/messages'
-
-const CHANNELS = [
-  { id: 'general', name: '💬 Student Lounge', desc: 'General campus chat & discussions' },
-  { id: 'study', name: '📚 Study Help', desc: 'Ask questions & solve homework together' },
-  { id: 'tech', name: '💻 Code & Tech', desc: 'Software engineering, algorithms & projects' },
-  { id: 'music', name: '🎵 Chill & Lofi', desc: 'Share study playlists & lofi beats' },
-]
 
 const EMOJI_OPTIONS = ['👍', '❤️', '💡', '🔥', '👏', '🎉']
-const STUDENT_LOUNGE_DEFAULT_ID = '6adba5f22f2a151cd35c6192'
 
-export default function GroupChat({ groupId = 'g1', members = [] }) {
-  const { avatarConfig } = useApp()
+const normalizeReactions = (reactions = []) => {
+  const grouped = new Map()
+  for (const reaction of reactions) {
+    const current = grouped.get(reaction.emoji) || { emoji: reaction.emoji, count: 0, users: [] }
+    current.count += 1
+    if (reaction.userName && !current.users.includes(reaction.userName)) {
+      current.users.push(reaction.userName)
+    }
+    grouped.set(reaction.emoji, current)
+  }
+  return [...grouped.values()]
+}
+
+export default function GroupChat({ groupId, members = [] }) {
   const { user, token } = useAuth()
-  const [activeGroupId, setActiveGroupId] = useState(
-    groupId && groupId !== 'g1' ? groupId : STUDENT_LOUNGE_DEFAULT_ID
-  )
-  const [activeChannel, setActiveChannel] = useState('general')
+  const [loungeGroupId, setLoungeGroupId] = useState('')
+  const activeGroupId = groupId || loungeGroupId
   const [msgList, setMsgList] = useState([])
+  const [messagesLoading, setMessagesLoading] = useState(true)
+  const [messagesError, setMessagesError] = useState('')
+  const [chatOperationError, setChatOperationError] = useState('')
+  const [groupError, setGroupError] = useState('')
+  const [loungeResolution, setLoungeResolution] = useState(0)
   const [input, setInput] = useState('')
   const [replyingTo, setReplyingTo] = useState(null)
   const [editingMessageId, setEditingMessageId] = useState(null)
   const [editInput, setEditInput] = useState('')
   const [typingUsers, setTypingUsers] = useState([])
-  const [onlineMembers, setOnlineMembers] = useState(members)
+  const [onlineMembers, setOnlineMembers] = useState([])
   const [roomMembers, setRoomMembers] = useState(members)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeReactionPicker, setActiveReactionPicker] = useState(null)
@@ -55,8 +59,8 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
   const bottomRef = useRef(null)
   const typingTimeoutRef = useRef(null)
 
-  const currentUserId = user?.id || user?._id || 'u1'
-  const currentUserName = user?.name || avatarConfig?.name || 'You'
+  const currentUserId = user?.id || user?._id || ''
+  const currentUserName = user?.name || 'Student'
 
   const getMemberDisplayName = (member) => {
     if (member?.name && member.name !== 'Classmate' && member.name !== 'Student') {
@@ -154,28 +158,32 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
   }
 
   useEffect(() => {
-    if (groupId && groupId !== 'g1') {
-      setActiveGroupId(groupId)
-      return
-    }
+    if (groupId) return
 
-    // Resolve real Student Lounge group ID from backend
+    let cancelled = false
     const resolveLounge = async () => {
       try {
         const res = await api.get('/groups/lounge')
         if (res.data?.data?._id) {
-          setActiveGroupId(String(res.data.data._id))
+          if (!cancelled) {
+            setLoungeGroupId(String(res.data.data._id))
+            setGroupError('')
+          }
         } else {
-          setActiveGroupId(STUDENT_LOUNGE_DEFAULT_ID)
+          throw new Error('The Student Lounge response did not include a group ID.')
         }
       } catch (err) {
-        console.warn('Student Lounge API resolution error, falling back:', err.message)
-        setActiveGroupId(STUDENT_LOUNGE_DEFAULT_ID)
+        if (!cancelled) {
+          setGroupError(err.response?.data?.message || err.message || 'Unable to load the Student Lounge.')
+        }
       }
     }
 
     resolveLounge()
-  }, [groupId])
+    return () => {
+      cancelled = true
+    }
+  }, [groupId, loungeResolution])
 
   // Fetch real group/lounge members for dynamic mentions and profiles
   useEffect(() => {
@@ -187,7 +195,7 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
           setRoomMembers(res.data.data)
         }
       } catch (err) {
-        console.warn('Room members fetch fallback:', err.message)
+        console.warn('Unable to load group members:', err.message)
       }
     }
     fetchRoomMembers()
@@ -196,56 +204,29 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
   useEffect(() => {
     if (!activeGroupId) return undefined
 
+    let cancelled = false
     const loadMessages = async () => {
+      setMessagesLoading(true)
+      setMessagesError('')
       try {
         const response = await chatService.getMessages(activeGroupId)
-        const data = response.data?.data || []
-        if (data.length > 0) {
-          setMsgList(data)
-          const pinned = data.find((m) => m.pinned)
-          if (pinned) setPinnedMessage(pinned.content)
-        } else if (activeGroupId === 'g1') {
-          const formattedMocks = initialMockMessages.map((m) => ({
-            _id: m._id,
-            groupId: activeGroupId,
-            senderId: {
-              _id: m.sender,
-              name: m.sender === 'u1' ? currentUserName : m.sender === 'u2' ? 'Rahul' : m.sender === 'u3' ? 'Anika' : 'Aryan',
-              profilePhoto: null,
-            },
-            content: m.content,
-            reactions: [],
-            pinned: m._id === 'm1',
-            createdAt: m.createdAt,
-          }))
-          setMsgList(formattedMocks)
-          setPinnedMessage(formattedMocks[0]?.content)
-        } else {
-          setMsgList([])
-          setPinnedMessage(null)
-        }
+        const data = response.data?.data
+        if (!Array.isArray(data)) throw new Error('The chat response was invalid.')
+        if (cancelled) return
+        setMsgList(data.map((message) => ({
+          ...message,
+          reactions: normalizeReactions(message.reactions),
+        })))
+        const pinned = data.find((m) => m.pinned)
+        setPinnedMessage(pinned?.content || null)
       } catch (loadError) {
-        console.warn('API message load fallback:', loadError.message)
-        if (activeGroupId === 'g1') {
-          const formattedMocks = initialMockMessages.map((m) => ({
-            _id: m._id,
-            groupId: activeGroupId,
-            senderId: {
-              _id: m.sender,
-              name: m.sender === 'u1' ? currentUserName : m.sender === 'u2' ? 'Rahul' : m.sender === 'u3' ? 'Anika' : 'Aryan',
-              profilePhoto: null,
-            },
-            content: m.content,
-            reactions: [],
-            pinned: m._id === 'm1',
-            createdAt: m.createdAt,
-          }))
-          setMsgList(formattedMocks)
-          setPinnedMessage(formattedMocks[0]?.content)
-        } else {
+        if (!cancelled) {
           setMsgList([])
           setPinnedMessage(null)
+          setMessagesError(loadError.response?.data?.message || loadError.message || 'Unable to load messages.')
         }
+      } finally {
+        if (!cancelled) setMessagesLoading(false)
       }
     }
 
@@ -280,7 +261,11 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
     }
 
     const handleMessageDeleted = ({ messageId }) => {
-      setMsgList((current) => current.filter((m) => m._id !== messageId))
+      setMsgList((current) => {
+        const deletedMessage = current.find((message) => message._id === messageId)
+        if (deletedMessage?.pinned) setPinnedMessage(null)
+        return current.filter((message) => message._id !== messageId)
+      })
     }
 
     const handleMessagePinned = ({ messageId, pinned }) => {
@@ -309,21 +294,31 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
       })
     }
 
-    const handleReactionUpdate = ({ messageId, emoji, userName }) => {
+    const handleReactionUpdate = ({ messageId, emoji, userName, added }) => {
       setMsgList((current) =>
         current.map((msg) => {
           if (msg._id !== messageId) return msg
-          const reactions = msg.reactions || []
-          const existing = reactions.find((r) => r.emoji === emoji)
-          if (existing) {
-            existing.count = (existing.count || 1) + 1
-            if (!existing.users?.includes(userName)) {
-              existing.users = [...(existing.users || []), userName]
+          const reactions = [...(msg.reactions || [])]
+          const index = reactions.findIndex((reaction) => reaction.emoji === emoji)
+          if (added && index !== -1) {
+            const existing = reactions[index]
+            reactions[index] = {
+              ...existing,
+              count: existing.count + 1,
+              users: existing.users.includes(userName)
+                ? existing.users
+                : [...existing.users, userName],
             }
-          } else {
+          } else if (added) {
             reactions.push({ emoji, count: 1, users: [userName] })
+          } else if (index !== -1) {
+            const existing = reactions[index]
+            const users = existing.users.filter((name) => name !== userName)
+            const count = Math.max(0, existing.count - 1)
+            if (count === 0) reactions.splice(index, 1)
+            else reactions[index] = { ...existing, count, users }
           }
-          return { ...msg, reactions: [...reactions] }
+          return { ...msg, reactions }
         })
       )
     }
@@ -335,15 +330,11 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
     }
 
     const handleChatError = (err) => {
-      console.warn('Chat error:', err.message || err)
+      setChatOperationError(err.message || 'A chat operation failed.')
     }
 
     loadMessages()
-    if (user && token) {
-      connectSocket(user, token)
-    } else {
-      connectSocket(user)
-    }
+    connectSocket(user, token)
     joinGroup(activeGroupId)
 
     socket.on('message:new', handleNewMessage)
@@ -365,8 +356,9 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
       socket.off('presence:update', handlePresenceUpdate)
       socket.off('chat:error', handleChatError)
       leaveGroup(activeGroupId)
+      cancelled = true
     }
-  }, [activeGroupId, user?.id || user?._id, token])
+  }, [activeGroupId, currentUserId, user, token])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -464,7 +456,8 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
     const finalMentions = Array.from(new Set([...selectedMentions, ...mentionsFromText]))
 
     const clientTempId = `temp-${Date.now()}`
-    const targetGroupId = activeGroupId || STUDENT_LOUNGE_DEFAULT_ID
+    const targetGroupId = activeGroupId
+    if (!targetGroupId) return
 
     sendMessage(targetGroupId, input.trim(), payloadReply, finalMentions, attachments, clientTempId)
 
@@ -495,51 +488,23 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
 
   const handleReactionClick = (messageId, emoji) => {
     reactToMessage(activeGroupId, messageId, emoji)
-    setMsgList((current) =>
-      current.map((msg) => {
-        if (msg._id !== messageId) return msg
-        const reactions = msg.reactions || []
-        const existing = reactions.find((r) => r.emoji === emoji)
-        if (existing) {
-          existing.count = (existing.count || 1) + 1
-          if (!existing.users?.includes(currentUserName)) {
-            existing.users = [...(existing.users || []), currentUserName]
-          }
-        } else {
-          reactions.push({ emoji, count: 1, users: [currentUserName] })
-        }
-        return { ...msg, reactions: [...reactions] }
-      })
-    )
     setActiveReactionPicker(null)
   }
 
   const handleSaveEdit = (messageId) => {
     if (!editInput.trim()) return
     socket.emit('message:edit', { groupId: activeGroupId, messageId, content: editInput.trim() })
-    setMsgList((prev) =>
-      prev.map((m) =>
-        m._id === messageId
-          ? { ...m, content: editInput.trim(), isEdited: true, editedAt: new Date().toISOString() }
-          : m
-      )
-    )
     setEditingMessageId(null)
     setEditInput('')
   }
 
   const handleDeleteMessage = (messageId) => {
     socket.emit('message:delete', { groupId: activeGroupId, messageId })
-    setMsgList((prev) => prev.filter((m) => m._id !== messageId))
   }
 
   const handleTogglePin = (message) => {
     const nextPinState = !message.pinned
     socket.emit('message:pin', { groupId: activeGroupId, messageId: message._id, pinned: nextPinState })
-    setMsgList((prev) =>
-      prev.map((m) => (m._id === message._id ? { ...m, pinned: nextPinState } : m))
-    )
-    setPinnedMessage(nextPinState ? message.content : null)
   }
 
   // Filter messages by search
@@ -552,8 +517,32 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
     return contentMatch || authorMatch || attachmentMatch
   })
 
+  if (!activeGroupId) {
+    return (
+      <div role={groupError ? 'alert' : undefined} className="card-soft p-8 bg-white border-[#E8E0F2] text-center">
+        <p className="text-sm font-bold text-[#493A63]">
+          {groupError || 'Loading the Student Lounge…'}
+        </p>
+        {groupError && (
+          <button
+            type="button"
+            onClick={() => setLoungeResolution((attempt) => attempt + 1)}
+            className="mt-3 text-xs font-bold text-[#7A58C1] hover:underline"
+          >
+            Try again
+          </button>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-5 max-w-6xl mx-auto">
+      {chatOperationError && (
+        <p role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700">
+          {chatOperationError}
+        </p>
+      )}
       {/* Top Header Card */}
       <div className="card-soft p-5 bg-white border-[#E8E0F2] flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -561,7 +550,7 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
             <span className="text-2xl">💬</span>
             <h1 className="text-xl font-bold text-[#493A63]">Study Collaboration Hub</h1>
             <span className="text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full bg-[#E9DFFF] text-[#493A63] border border-[#C9B8E8]">
-              Live Socket.IO
+              Group Chat
             </span>
           </div>
           <p className="text-xs text-[#776B88] mt-1">
@@ -593,7 +582,7 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
           <div className="flex items-center gap-2 bg-[#F8F5FF] px-3.5 py-1.5 rounded-xl border border-[#E8E0F2]">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
             <span className="text-xs font-bold text-[#493A63]">
-              {Math.max(onlineMembers.length, members.length, 1)} Online
+              {onlineMembers.length} Online
             </span>
           </div>
         </div>
@@ -601,77 +590,48 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
 
       {/* Main Chat Layout */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-5 h-[640px]">
-        {/* Left Sidebar: Channels & Peer Presence */}
+        {/* Left Sidebar: Live Group Presence */}
         <div className="card-soft p-4 bg-white border-[#E8E0F2] flex flex-col justify-between hidden md:flex">
-          <div className="space-y-1">
-            <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#776B88] px-2 mb-3">
-              CHANNELS
-            </p>
-            {CHANNELS.map((ch) => (
-              <button
-                key={ch.id}
-                onClick={() => setActiveChannel(ch.id)}
-                className={`w-full text-left p-3 rounded-xl border text-xs font-bold transition-all ${
-                  activeChannel === ch.id
-                    ? 'bg-[#E9DFFF] border-[#9B7EDB] text-[#493A63] shadow-xs'
-                    : 'bg-white border-transparent hover:bg-[#F8F5FF] text-[#776B88]'
-                }`}
-              >
-                <p>{ch.name}</p>
-                <p className="text-[10px] font-normal text-[#776B88] mt-0.5 truncate">{ch.desc}</p>
-              </button>
-            ))}
-          </div>
-
-          {/* Active Students Presence */}
-          <div className="pt-4 border-t border-[#E8E0F2]">
+          <div className="pt-2">
             <div className="flex items-center justify-between mb-2 px-1">
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#776B88]">
-                ACTIVE STUDENTS
+                ONLINE MEMBERS
               </p>
               <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
                 Live
               </span>
             </div>
             <div className="space-y-2 max-h-40 overflow-y-auto">
-              {(() => {
-                const activeList =
-                  onlineMembers.length > 0
-                    ? onlineMembers
-                    : [{ id: currentUserId, name: currentUserName, profilePhoto: user?.profilePhoto }]
-                return activeList.map((member, idx) => {
-                  const isCurrent = String(member.id || member._id) === String(currentUserId)
-                  const rawName = getMemberDisplayName(member)
-                  const displayName = isCurrent ? `${rawName} (You)` : rawName
-                  return (
-                    <div
-                      key={member.id || member._id || idx}
-                      className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-[#F8F5FF] transition-colors"
-                    >
-                      <Avatar name={rawName} size="sm" status="online" src={member.profilePhoto} />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-semibold text-[#493A63] truncate">{displayName}</p>
-                        <p className="text-[10px] text-emerald-600 font-medium">In Lounge</p>
-                      </div>
+              {onlineMembers.length === 0 ? (
+                <p className="px-2 py-3 text-[11px] text-[#776B88]">No members are currently online.</p>
+              ) : onlineMembers.map((member, idx) => {
+                const isCurrent = String(member.id || member._id) === String(currentUserId)
+                const rawName = getMemberDisplayName(member)
+                const displayName = isCurrent ? `${rawName} (You)` : rawName
+                return (
+                  <div
+                    key={member.id || member._id || idx}
+                    className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-[#F8F5FF] transition-colors"
+                  >
+                    <Avatar name={rawName} size="sm" status="online" src={member.profilePhoto} />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold text-[#493A63] truncate">{displayName}</p>
+                      <p className="text-[10px] text-emerald-600 font-medium">Online</p>
                     </div>
-                  )
-                })
-              })()}
+                  </div>
+                )
+              })}
             </div>
           </div>
         </div>
 
         {/* Right Area: Messages Stream & Input Box */}
         <div className="md:col-span-3 card-soft bg-white border-[#E8E0F2] flex flex-col h-full overflow-hidden">
-          {/* Channel Banner & Pinned Notice */}
+          {/* Group Header & Pinned Notice */}
           <div className="p-3.5 border-b border-[#E8E0F2] bg-[#F8F5FF] flex items-center justify-between">
             <div>
-              <h3 className="text-xs font-bold text-[#493A63]">
-                {CHANNELS.find((c) => c.id === activeChannel)?.name}
-              </h3>
-              <p className="text-[10px] text-[#776B88]">
-                {CHANNELS.find((c) => c.id === activeChannel)?.desc}
-              </p>
+              <h3 className="text-xs font-bold text-[#493A63]">Group messages</h3>
+              <p className="text-[10px] text-[#776B88]">Messages shared with this group</p>
             </div>
             {pinnedMessage && (
               <div className="flex items-center gap-2 px-3 py-1 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 animate-fadeIn">
@@ -684,11 +644,17 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
 
           {/* Messages Stream */}
           <div className="flex-1 p-4 overflow-y-auto space-y-4 bg-[#F8F5FF]/30">
-            {filteredMessages.length === 0 && (
+            {messagesLoading ? (
+              <div className="p-8 text-center text-xs font-semibold text-[#776B88]">Loading messages…</div>
+            ) : messagesError ? (
+              <div role="alert" className="p-8 text-center text-xs font-semibold text-rose-700">
+                {messagesError}
+              </div>
+            ) : filteredMessages.length === 0 && (
               <div className="p-8 text-center">
                 <span className="text-3xl">💬</span>
                 <p className="text-xs font-bold text-[#493A63] mt-2">
-                  {searchQuery ? 'No matching messages found' : 'No messages yet in this lounge'}
+                  {searchQuery ? 'No matching messages found' : 'No messages in this group yet'}
                 </p>
                 <p className="text-[11px] text-[#776B88] mt-1">Start collaborating with your study group!</p>
               </div>
@@ -994,7 +960,7 @@ export default function GroupChat({ groupId = 'g1', members = [] }) {
               placeholder={
                 replyingTo
                   ? `Replying to ${replyingTo.senderName}...`
-                  : `Message #${activeChannel}... (Use @ to mention)`
+                  : 'Write a message… (Use @ to mention)'
               }
               className="flex-1 px-4 py-2.5 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-[#493A63] font-semibold text-xs focus:outline-none focus:border-[#9B7EDB] transition-all"
             />

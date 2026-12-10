@@ -46,34 +46,52 @@ const getRoomParticipants = (groupId) => {
 }
 
 export const registerFocusSocket = (io, socket) => {
+  socket.data ||= {}
+  socket.data.focusGroupIds = new Set()
+
   const getSender = () => ({
-    userId: socket.user?.userId || socket.id,
-    userName: socket.user?.name || socket.handshake?.auth?.userName || 'Student',
+    userId: socket.user.userId,
+    userName: socket.user.name || 'Student',
     profilePhoto: socket.user?.profilePhoto || null,
   })
+
+  const requireJoinedFocusGroup = (groupId) => {
+    const stringGroupId = String(groupId || '')
+    if (!socket.data.focusGroupIds.has(stringGroupId)) {
+      socket.emit('focus:error', { message: 'Join an authorized focus room first' })
+      return null
+    }
+    return stringGroupId
+  }
 
   // 1. Join Focus Room
   socket.on('focus:join', async (payload = {}) => {
     try {
       const { groupId, avatarConfig, deskIndex = null, seatId = null, status = 'IDLE' } = payload
-      if (!groupId) return
-
       const stringGroupId = String(groupId)
       const roomKey = `focus:${stringGroupId}`
       const sender = getSender()
 
-      // Authorization verification
-      const isDbConnected =
-        mongoose.connection.readyState === 1 &&
-        mongoose.isValidObjectId(stringGroupId) &&
-        mongoose.isValidObjectId(sender.userId)
+      if (stringGroupId !== 'campus_lounge') {
+        if (!mongoose.isValidObjectId(stringGroupId)) {
+          socket.emit('focus:error', { message: 'Invalid study group ID' })
+          return
+        }
+        if (!mongoose.isValidObjectId(sender.userId) || mongoose.connection.readyState !== 1) {
+          socket.emit('focus:error', { message: 'Focus room data is temporarily unavailable' })
+          return
+        }
 
-      if (isDbConnected && process.env.NODE_ENV === 'production') {
+        const group = await StudyGroup.findById(stringGroupId).select('_id').lean()
+        if (!group) {
+          socket.emit('focus:error', { message: 'Study group not found' })
+          return
+        }
         const membership = await Membership.findOne({
           userId: sender.userId,
           groupId: stringGroupId,
           status: 'active',
-        })
+        }).select('_id').lean()
         if (!membership) {
           socket.emit('focus:error', {
             message: 'You are not an active member of this study group',
@@ -82,7 +100,8 @@ export const registerFocusSocket = (io, socket) => {
         }
       }
 
-      socket.join(roomKey)
+      await socket.join(roomKey)
+      socket.data.focusGroupIds.add(stringGroupId)
 
       if (!focusRooms.has(stringGroupId)) {
         focusRooms.set(stringGroupId, new Map())
@@ -145,8 +164,8 @@ export const registerFocusSocket = (io, socket) => {
 
   // 2. Select / Sit at Desk
   socket.on('focus:select_desk', ({ groupId, deskIndex, seatId, avatarConfig } = {}) => {
-    if (!groupId) return
-    const stringGroupId = String(groupId)
+    const stringGroupId = requireJoinedFocusGroup(groupId)
+    if (!stringGroupId) return
     if (!focusRooms.has(stringGroupId)) return
 
     const room = focusRooms.get(stringGroupId)
@@ -185,8 +204,9 @@ export const registerFocusSocket = (io, socket) => {
   })
 
   // 3. Leave Desk
-  socket.on('focus:leave_desk', ({ groupId }) => {
-    const stringGroupId = String(groupId)
+  socket.on('focus:leave_desk', ({ groupId } = {}) => {
+    const stringGroupId = requireJoinedFocusGroup(groupId)
+    if (!stringGroupId) return
     if (!focusRooms.has(stringGroupId)) return
 
     const room = focusRooms.get(stringGroupId)
@@ -206,8 +226,9 @@ export const registerFocusSocket = (io, socket) => {
   })
 
   // 4. Update Focus Status (e.g. FOCUSING, BREAK, IDLE)
-  socket.on('focus:status_change', ({ groupId, status }) => {
-    const stringGroupId = String(groupId)
+  socket.on('focus:status_change', ({ groupId, status } = {}) => {
+    const stringGroupId = requireJoinedFocusGroup(groupId)
+    if (!stringGroupId) return
     if (!focusRooms.has(stringGroupId)) return
 
     const room = focusRooms.get(stringGroupId)
@@ -225,8 +246,9 @@ export const registerFocusSocket = (io, socket) => {
   })
 
   // 5. Pomodoro Timer Action Synchronization
-  socket.on('focus:timer_action', ({ groupId, action, mode, remainingSeconds }) => {
-    const stringGroupId = String(groupId)
+  socket.on('focus:timer_action', ({ groupId, action, mode, remainingSeconds } = {}) => {
+    const stringGroupId = requireJoinedFocusGroup(groupId)
+    if (!stringGroupId) return
     const timer = getRoomTimer(stringGroupId)
 
     switch (action) {
@@ -280,9 +302,11 @@ export const registerFocusSocket = (io, socket) => {
   })
 
   // 6. Leave Focus Room
-  socket.on('focus:leave', ({ groupId }) => {
-    const stringGroupId = String(groupId)
+  socket.on('focus:leave', ({ groupId } = {}) => {
+    const stringGroupId = requireJoinedFocusGroup(groupId)
+    if (!stringGroupId) return
     socket.leave(`focus:${stringGroupId}`)
+    socket.data.focusGroupIds.delete(stringGroupId)
 
     if (focusRooms.has(stringGroupId)) {
       const room = focusRooms.get(stringGroupId)

@@ -15,32 +15,24 @@ import {
 
 const router = express.Router()
 
-const authGuard = (req, res, next) => {
-  if (process.env.NODE_ENV !== 'production' && !req.headers.authorization) {
-    req.user = { userId: 'u1', name: 'Demo Student' }
-    return next()
-  }
-  return authenticate(req, res, next)
-}
-
 // Group notes collection
-router.get('/groups/:groupId/notes', authGuard, getNotes)
-router.post('/groups/:groupId/notes', authGuard, createNote)
+router.get('/groups/:groupId/notes', authenticate, getNotes)
+router.post('/groups/:groupId/notes', authenticate, createNote)
 
 // Individual note operations
-router.get('/notes/:noteId', authGuard, getNoteById)
-router.put('/notes/:noteId', authGuard, updateNote)
+router.get('/notes/:noteId', authenticate, getNoteById)
+router.put('/notes/:noteId', authenticate, updateNote)
 
 // Versions & Rollback
-router.post('/notes/:noteId/versions', authGuard, createNoteVersion)
-router.post('/notes/:noteId/rollback', authGuard, rollbackNoteVersion)
+router.post('/notes/:noteId/versions', authenticate, createNoteVersion)
+router.post('/notes/:noteId/rollback', authenticate, rollbackNoteVersion)
 
 // Discussions & Comments
-router.post('/notes/:noteId/comments', authGuard, addNoteComment)
-router.post('/notes/:noteId/comments/:commentId/reply', authGuard, replyNoteComment)
-router.patch('/notes/:noteId/comments/:commentId/resolve', authGuard, resolveNoteComment)
+router.post('/notes/:noteId/comments', authenticate, addNoteComment)
+router.post('/notes/:noteId/comments/:commentId/reply', authenticate, replyNoteComment)
+router.patch('/notes/:noteId/comments/:commentId/resolve', authenticate, resolveNoteComment)
 
 // Permissions Management
-router.patch('/notes/:noteId/permissions', authGuard, updateNotePermissions)
+router.patch('/notes/:noteId/permissions', authenticate, updateNotePermissions)
 
 export default router

@@ -37,12 +37,6 @@ const WINDOW_POSITIONS = [
   { pos: [4, 2.2, -ROOM.depth / 2 + 0.25], rot: [0, 0, 0] },
 ]
 
-// Mock Occupants in Library
-const MOCK_OCCUPANTS = {
-  1: { name: 'Maya', preset: 'maya', outfitColor: '#9B7EDB', hairColor: '#493A63', skinTone: '#F3C5A5', accessory: 'headphones' },
-  3: { name: 'Alex', preset: 'alex', outfitColor: '#8FBA99', hairColor: '#E58C6B', skinTone: '#FBE4D8', accessory: 'glasses' },
-}
-
 export default function LibraryScene({
   userAvatarConfig,
   selectedDeskIndex = null,
@@ -80,13 +74,10 @@ export default function LibraryScene({
 
       {/* Interactive Desks & Seated Avatars */}
       {DESK_LAYOUT.map((desk, i) => {
-        const hasRealOccupants = occupants && Object.keys(occupants).length > 0
         const activeOccupant = occupants ? occupants[i] : null
-        const mockOccupant = !hasRealOccupants ? MOCK_OCCUPANTS[i] : null
-        const currentOccupant = activeOccupant || mockOccupant
+        const currentOccupant = activeOccupant
         const isUserDesk = selectedDeskIndex === i
-        // Mock occupants are always focused; real occupants carry a live status
-        const meta = statusMetaFor(mockOccupant ? 'STUDYING' : currentOccupant?.status)
+        const meta = statusMetaFor(currentOccupant?.status)
         const isOccupied = !!currentOccupant || isUserDesk
         const chairPulled = !isOccupied
         const chairSign = desk.chairRot[1] === 0 ? 1 : -1
@@ -112,7 +103,7 @@ export default function LibraryScene({
               isOn={isOccupied}
             />
 
-            {/* Other Seated Students (Real or Seeded) */}
+            {/* Other seated group members */}
             {currentOccupant && !isUserDesk && (
               <group>
                 <StudyAvatar
@@ -204,27 +195,6 @@ export default function LibraryScene({
               </group>
             )}
 
-            {/* Tooltip for Occupied Desks */}
-            {mockOccupant && hoveredDesk === i && (
-              <Html position={[desk.pos[0], desk.pos[1] + 1.4, desk.pos[2]]} center style={{ pointerEvents: 'none' }}>
-                <div
-                  style={{
-                    background: '#FFFFFF',
-                    border: '1.5px solid #F4C9B4',
-                    borderRadius: '12px',
-                    padding: '8px 14px',
-                    color: '#493A63',
-                    fontSize: '12px',
-                    fontWeight: '700',
-                    fontFamily: 'Inter, system-ui, sans-serif',
-                    whiteSpace: 'nowrap',
-                    boxShadow: '0 8px 24px rgba(73, 58, 99, 0.15)',
-                  }}
-                >
-                  👩 Occupied by {mockOccupant.name} (Focusing)
-                </div>
-              </Html>
-            )}
           </group>
         )
       })}

@@ -18,7 +18,7 @@ const pageTitles = {
 
 export default function Navbar() {
   const { user, logout } = useAuth()
-  const { avatarConfig, unreadCount } = useApp()
+  const { unreadCount } = useApp()
   const location = useLocation()
   const title = pageTitles[location.pathname] || '🎓 StudySphere'
 
@@ -51,9 +51,9 @@ export default function Navbar() {
           </Link>
 
           <div className="flex items-center gap-2 pl-3 border-l border-[#E8E0F2]">
-            <Avatar name={avatarConfig?.name || user?.name || 'Anika'} size="sm" status={user?.status || 'online'} />
+            <Avatar name={user?.name || 'Student'} size="sm" status={user?.status || 'online'} />
             <span className="text-sm font-semibold text-[#493A63] hidden md:block">
-              {avatarConfig?.name || user?.name?.split(' ')[0] || 'Anika'}
+              {user?.name?.split(' ')[0] || 'Student'}
             </span>
             <button
               onClick={logout}

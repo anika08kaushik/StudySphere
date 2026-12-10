@@ -23,29 +23,53 @@ export default function AdminUsers() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  const loadUsers = useCallback(async () => {
-    setLoading(true)
-    setError('')
-
-    try {
-      const response = await api.get('/admin/users', {
-        params: { page, limit: 10, search },
-      })
-
-      setUsers(response.data.data.users)
-      setPages(response.data.data.pagination.pages || 1)
-    } catch (err) {
-      setError(
-        err.response?.data?.message || 'Unable to load users',
-      )
-    } finally {
-      setLoading(false)
+  const fetchUsers = useCallback(async () => {
+    const response = await api.get('/admin/users', {
+      params: { page, limit: 10, search },
+    })
+    const data = response.data?.data
+    if (!Array.isArray(data?.users) || !data.pagination) {
+      throw new Error('The users response was invalid.')
     }
+    return data
   }, [page, search])
 
   useEffect(() => {
-    loadUsers()
-  }, [loadUsers])
+    let cancelled = false
+    fetchUsers()
+      .then((data) => {
+        if (cancelled) return
+        setUsers(data.users)
+        setPages(data.pagination.pages || 1)
+        setError('')
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err.response?.data?.message || err.message || 'Unable to load users')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [fetchUsers])
+
+  const loadUsers = async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const data = await fetchUsers()
+      setUsers(data.users)
+      setPages(data.pagination.pages || 1)
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Unable to load users')
+    } finally {
+      setLoading(false)
+    }
+  }
 
   const updateField = (event) => {
     const { name, value } = event.target
@@ -177,6 +201,8 @@ export default function AdminUsers() {
           id="user-search"
           value={search}
           onChange={(event) => {
+            setLoading(true)
+            setError('')
             setSearch(event.target.value)
             setPage(1)
           }}
@@ -354,7 +380,11 @@ export default function AdminUsers() {
           <div className="flex gap-2">
             <button
               disabled={page <= 1 || loading}
-              onClick={() => setPage((current) => current - 1)}
+              onClick={() => {
+                setLoading(true)
+                setError('')
+                setPage((current) => current - 1)
+              }}
               className="rounded-lg border px-3 py-1.5 disabled:opacity-40"
             >
               Previous
@@ -362,7 +392,11 @@ export default function AdminUsers() {
 
             <button
               disabled={page >= pages || loading}
-              onClick={() => setPage((current) => current + 1)}
+              onClick={() => {
+                setLoading(true)
+                setError('')
+                setPage((current) => current + 1)
+              }}
               className="rounded-lg border px-3 py-1.5 disabled:opacity-40"
             >
               Next

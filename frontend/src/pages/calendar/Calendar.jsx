@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import calendarService from '../../services/calendarService'
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -64,14 +64,20 @@ export default function Calendar() {
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
 
+  const fetchEvents = useCallback(async () => {
+    const res = await calendarService.getEvents()
+    const loadedEvents = res.data?.data
+    if (!Array.isArray(loadedEvents)) throw new Error('The events response was invalid.')
+    return loadedEvents
+  }, [])
+
   const loadEvents = async () => {
     setLoading(true)
     setError(null)
     try {
-      const res = await calendarService.getEvents()
-      setEvents(res.data?.data || [])
+      setEvents(await fetchEvents())
     } catch (err) {
-      setError('Unable to load your events - they may not persist this session.')
+      setError(err.response?.data?.message || err.message || 'Unable to load your events.')
       console.warn('calendar load failed:', err?.message)
     } finally {
       setLoading(false)
@@ -80,8 +86,29 @@ export default function Calendar() {
 
   // Persistent events: load once (they survive refresh server-side)
   useEffect(() => {
-    loadEvents()
-  }, [])
+    let cancelled = false
+    const loadInitialEvents = async () => {
+      try {
+        const loadedEvents = await fetchEvents()
+        if (!cancelled) {
+          setEvents(loadedEvents)
+          setError(null)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err.response?.data?.message || err.message || 'Unable to load your events.')
+          console.warn('calendar load failed:', err?.message)
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+
+    loadInitialEvents()
+    return () => {
+      cancelled = true
+    }
+  }, [fetchEvents])
 
   const daysInMonth = getDaysInMonth(currentYear, currentMonth)
   const firstDay = getFirstDayOfMonth(currentYear, currentMonth)

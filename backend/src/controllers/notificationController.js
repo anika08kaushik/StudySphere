@@ -1,24 +1,14 @@
 import mongoose from 'mongoose'
 import Notification from '../models/Notification.js'
 
-const devNotifications = [
-  { _id: 'n1', type: 'mention', title: 'Mention', message: 'Rahul mentioned you in ML Chat', read: false, createdAt: new Date(Date.now() - 1000 * 60 * 15).toISOString() },
-  { _id: 'n2', type: 'upload', title: 'Resource Upload', message: 'Rahul uploaded CNN.pdf to ML Resources', read: false, createdAt: new Date(Date.now() - 1000 * 60 * 45).toISOString() },
-  { _id: 'n3', type: 'task', title: 'Task Assignment', message: 'You were assigned "CNN Model Architecture"', read: false, createdAt: new Date(Date.now() - 1000 * 60 * 90).toISOString() },
-  { _id: 'n4', type: 'deadline', title: 'Upcoming Deadline', message: 'ML Assignment is due tomorrow', read: true, createdAt: new Date(Date.now() - 1000 * 60 * 180).toISOString() },
-  { _id: 'n5', type: 'join', title: 'New Member', message: 'Aryan joined the DBMS group', read: true, createdAt: new Date(Date.now() - 1000 * 60 * 360).toISOString() },
-]
-
 export const getNotifications = async (request, response) => {
   try {
-    const userId = request.user?.userId || request.user?._id || request.user?.id
-    const isDbReady = mongoose.connection.readyState === 1 && mongoose.isValidObjectId(userId)
-
-    if (!isDbReady) {
-      return response.status(200).json({
-        success: true,
-        data: devNotifications,
-      })
+    const userId = request.user?.userId
+    if (!mongoose.isValidObjectId(userId)) {
+      return response.status(401).json({ success: false, message: 'Authentication required' })
+    }
+    if (mongoose.connection.readyState !== 1) {
+      return response.status(503).json({ success: false, message: 'Notification data is temporarily unavailable' })
     }
 
     const notifications = await Notification.find({ recipient: userId })
@@ -40,15 +30,24 @@ export const markNotificationRead = async (request, response) => {
   try {
     const { id } = request.params
     const userId = request.user?.userId
-    const isDbReady = mongoose.connection.readyState === 1 && mongoose.isValidObjectId(id) && mongoose.isValidObjectId(userId)
-
-    if (!isDbReady) {
-      const item = devNotifications.find((n) => n._id === id)
-      if (item) item.read = true
-      return response.status(200).json({ success: true, message: 'Notification marked as read' })
+    if (!mongoose.isValidObjectId(id)) {
+      return response.status(400).json({ success: false, message: 'Invalid notification ID' })
+    }
+    if (!mongoose.isValidObjectId(userId)) {
+      return response.status(401).json({ success: false, message: 'Authentication required' })
+    }
+    if (mongoose.connection.readyState !== 1) {
+      return response.status(503).json({ success: false, message: 'Notification data is temporarily unavailable' })
     }
 
-    await Notification.findOneAndUpdate({ _id: id, recipient: userId }, { read: true })
+    const notification = await Notification.findOneAndUpdate(
+      { _id: id, recipient: userId },
+      { read: true },
+      { new: true },
+    )
+    if (!notification) {
+      return response.status(404).json({ success: false, message: 'Notification not found' })
+    }
     response.status(200).json({ success: true, message: 'Notification marked as read' })
   } catch (error) {
     console.error('Mark read error:', error)
@@ -59,11 +58,11 @@ export const markNotificationRead = async (request, response) => {
 export const markAllNotificationsRead = async (request, response) => {
   try {
     const userId = request.user?.userId
-    const isDbReady = mongoose.connection.readyState === 1 && mongoose.isValidObjectId(userId)
-
-    if (!isDbReady) {
-      devNotifications.forEach((n) => { n.read = true })
-      return response.status(200).json({ success: true, message: 'All notifications marked as read' })
+    if (!mongoose.isValidObjectId(userId)) {
+      return response.status(401).json({ success: false, message: 'Authentication required' })
+    }
+    if (mongoose.connection.readyState !== 1) {
+      return response.status(503).json({ success: false, message: 'Notification data is temporarily unavailable' })
     }
 
     await Notification.updateMany({ recipient: userId, read: false }, { read: true })

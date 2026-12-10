@@ -19,10 +19,15 @@ cloud MongoDB service, or the application's normal database.
 
 `npm test` runs the existing Node test files through `test/run-node-tests.js`;
 that runner excludes `*.jest.test.js` so Jest-only files are not evaluated by
-Node's test runner.
+Node's test runner. Node test files run serially because multiple integration
+suites start isolated backend servers and require uncontested local ports.
 
-Do not run database-backed tests unless a disposable local MongoDB instance is
-available. Database-free Jest tests can be run without MongoDB:
+The four Member 2 suites now create their own users, groups, notes, messages,
+and notification fixtures in separate generated test databases. They start a
+local backend with a per-suite JWT secret and never connect to the normal
+application database. Database-backed Node tests require the local MongoDB
+service and the `TEST_MONGO_URI` example above; database-free Jest tests can be
+run without MongoDB:
 
 ```powershell
 npm run test:jest -- --runInBand
@@ -34,8 +39,5 @@ To run only the mocked analytics Jest tests:
 npm run test:jest -- --runInBand test/analytics.jest.test.js
 ```
 
-The legacy fixed-server suites (`member2-integration.test.js`,
-`test-all-member2-features.js`, `test-chat-mentions-pipeline.js`, and
-`test-final-checklist.js`) are intentionally skipped. They target seeded data
-on a shared server and must be rewritten to use isolated fixtures before
-re-enabling them.
+The authentication workflow test injects a test-only email transport and
+captures OTP codes locally; it does not send email to an external provider.

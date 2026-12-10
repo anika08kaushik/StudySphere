@@ -39,6 +39,7 @@ test('focus socket rejects a duplicate seat and allows it after it is released',
     return {
       id,
       user: { userId, name: userId },
+      data: {},
       handlers,
       emissions,
       on: (event, handler) => handlers.set(event, handler),
@@ -53,11 +54,11 @@ test('focus socket rejects a duplicate seat and allows it after it is released',
   registerFocusSocket(io, secondUser)
 
   await firstUser.handlers.get('focus:join')({
-    groupId: 'focus-seat-test-room',
+    groupId: 'campus_lounge',
     seatId: 'desk-01',
   })
   await secondUser.handlers.get('focus:join')({
-    groupId: 'focus-seat-test-room',
+    groupId: 'campus_lounge',
     seatId: 'desk-01',
   })
 
@@ -66,7 +67,7 @@ test('focus socket rejects a duplicate seat and allows it after it is released',
     .pop()
   assert.equal(joinConflict?.data.reason, 'occupied')
   secondUser.handlers.get('focus:select_desk')({
-    groupId: 'focus-seat-test-room',
+    groupId: 'campus_lounge',
     seatId: 'desk-01',
   })
   assert.equal(
@@ -74,9 +75,9 @@ test('focus socket rejects a duplicate seat and allows it after it is released',
     2
   )
 
-  firstUser.handlers.get('focus:leave')({ groupId: 'focus-seat-test-room' })
+  firstUser.handlers.get('focus:leave')({ groupId: 'campus_lounge' })
   secondUser.handlers.get('focus:select_desk')({
-    groupId: 'focus-seat-test-room',
+    groupId: 'campus_lounge',
     seatId: 'desk-01',
   })
   const latestPresence = broadcasts
@@ -87,5 +88,5 @@ test('focus socket rejects a duplicate seat and allows it after it is released',
   )
   assert.equal(secondParticipant.seatId, 'desk-01')
 
-  secondUser.handlers.get('focus:leave')({ groupId: 'focus-seat-test-room' })
+  secondUser.handlers.get('focus:leave')({ groupId: 'campus_lounge' })
 })

@@ -8,17 +8,10 @@ import {
 
 const router = express.Router()
 
-// Optional auth in development mode so frontend can fetch freely
-const optionalAuthInDev = (req, res, next) => {
-  if (process.env.NODE_ENV !== 'production' && !req.headers.authorization) {
-    req.user = { userId: 'u1' }
-    return next()
-  }
-  return authMiddleware(req, res, next)
-}
+router.use(authMiddleware)
 
-router.get('/', optionalAuthInDev, getNotifications)
-router.patch('/:id/read', optionalAuthInDev, markNotificationRead)
-router.patch('/read-all', optionalAuthInDev, markAllNotificationsRead)
+router.get('/', getNotifications)
+router.patch('/:id/read', markNotificationRead)
+router.patch('/read-all', markAllNotificationsRead)
 
 export default router

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import focusService from '../../services/focusService'
 import api from '../../services/api'
 
@@ -50,31 +50,37 @@ export default function FocusReportPanel() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [downloading, setDownloading] = useState(false)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const params = { period, type: type || 'ALL' }
-      if (groupId !== 'ALL') params.groupId = groupId
-      const res = await focusService.getFocusReport(params)
-      setReport(res.data?.data || null)
-
-      const sessionsRes = await focusService.getSessions({ limit: 8, page: 1 })
-      setRecent(sessionsRes.data?.data || [])
-    } catch (err) {
-      console.error('Unable to load focus report:', err)
-      setError(err.response?.data?.message || 'Unable to load focus report')
-      setReport(null)
-      setRecent([])
-    } finally {
-      setLoading(false)
-    }
-  }, [period, type, groupId])
+  const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
-    load()
-  }, [load])
+    let cancelled = false
+    const fetchReport = async () => {
+      try {
+        const params = { period, type: type || 'ALL' }
+        if (groupId !== 'ALL') params.groupId = groupId
+        const res = await focusService.getFocusReport(params)
+        const sessionsRes = await focusService.getSessions({ limit: 8, page: 1 })
+
+        if (cancelled) return
+        setError('')
+        setReport(res.data?.data || null)
+        setRecent(sessionsRes.data?.data || [])
+      } catch (err) {
+        if (cancelled) return
+        console.error('Unable to load focus report:', err)
+        setError(err.response?.data?.message || 'Unable to load focus report')
+        setReport(null)
+        setRecent([])
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+
+    fetchReport()
+    return () => {
+      cancelled = true
+    }
+  }, [period, type, groupId, retryCount])
 
   useEffect(() => {
     const loadGroups = async () => {
@@ -164,7 +170,12 @@ export default function FocusReportPanel() {
         {PERIODS.map((p) => (
           <button
             key={p.value}
-            onClick={() => setPeriod(p.value)}
+            onClick={() => {
+              if (period === p.value) return
+              setLoading(true)
+              setError('')
+              setPeriod(p.value)
+            }}
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               period === p.value
                 ? 'bg-[#9B7EDB] text-white shadow-xs'
@@ -177,7 +188,11 @@ export default function FocusReportPanel() {
 
         <select
           value={type}
-          onChange={(e) => setType(e.target.value)}
+          onChange={(e) => {
+            setLoading(true)
+            setError('')
+            setType(e.target.value)
+          }}
           className="ml-auto px-2.5 py-1.5 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-xs font-bold text-[#493A63] cursor-pointer focus:outline-none"
         >
           {TYPES.map((t) => (
@@ -189,7 +204,11 @@ export default function FocusReportPanel() {
 
         <select
           value={groupId}
-          onChange={(e) => setGroupId(e.target.value)}
+          onChange={(e) => {
+            setLoading(true)
+            setError('')
+            setGroupId(e.target.value)
+          }}
           className="px-2.5 py-1.5 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-xs font-bold text-[#493A63] cursor-pointer focus:outline-none"
         >
           <option value="ALL">All groups</option>
@@ -215,7 +234,14 @@ export default function FocusReportPanel() {
       ) : error ? (
         <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-xs font-semibold text-rose-700 flex items-center justify-between">
           <span>⚠ {error}</span>
-          <button onClick={load} className="font-bold underline cursor-pointer">
+          <button
+            onClick={() => {
+              setLoading(true)
+              setError('')
+              setRetryCount((count) => count + 1)
+            }}
+            className="font-bold underline cursor-pointer"
+          >
             Retry
           </button>
         </div>

@@ -9,11 +9,60 @@ const groupPresence = new Map()
 
 const registerChatSocket = (io, socket) => {
   const getSenderInfo = () => ({
-    _id: socket.user?.userId || socket.id,
-    id: socket.user?.userId || socket.id,
-    name: socket.user?.name || socket.handshake.auth?.userName || 'Student',
+    _id: socket.user.userId,
+    id: socket.user.userId,
+    name: socket.user.name || 'Student',
     profilePhoto: socket.user?.profilePhoto || null,
   })
+
+  const requireJoinedGroup = (groupId) => {
+    const stringGroupId = String(groupId || '')
+    if (!mongoose.isValidObjectId(stringGroupId) || !socket.rooms.has(stringGroupId)) {
+      socket.emit('chat:error', { message: 'Join an active study group before using its chat' })
+      return null
+    }
+    return stringGroupId
+  }
+
+  const getAuthorizedMessage = async (groupId, messageId) => {
+    const stringGroupId = requireJoinedGroup(groupId)
+    if (!stringGroupId) return null
+    if (!mongoose.isValidObjectId(messageId)) {
+      socket.emit('chat:error', { message: 'Invalid message ID' })
+      return null
+    }
+    if (mongoose.connection.readyState !== 1) {
+      socket.emit('chat:error', { message: 'Chat data is temporarily unavailable' })
+      return null
+    }
+
+    const group = await StudyGroup.findById(stringGroupId).select('name').lean()
+    if (!group) {
+      socket.emit('chat:error', { message: 'Study group not found' })
+      return null
+    }
+    if (group.name !== 'Student Lounge') {
+      const membership = await Membership.findOne({
+        userId: socket.user.userId,
+        groupId: stringGroupId,
+        status: 'active',
+      }).select('_id').lean()
+      if (!membership) {
+        socket.emit('chat:error', { message: 'You are not an active member of this study group' })
+        return null
+      }
+    }
+
+    const message = await Message.findOne({ _id: messageId, groupId: stringGroupId })
+      .select('senderId')
+      .lean()
+    if (!message) {
+      socket.emit('chat:error', { message: 'Message not found in this study group' })
+      return null
+    }
+
+    return { groupId: stringGroupId, message }
+  }
 
   const getActiveMembers = (roomUsers) => {
     if (!roomUsers) return []
@@ -30,51 +79,35 @@ const registerChatSocket = (io, socket) => {
   // 1. Group Room Join & Presence
   socket.on('group:join', async (groupId) => {
     try {
-      const rawGroupId = String(groupId)
-      const stringGroupId = rawGroupId === 'g1' ? '6adba5f22f2a151cd35c6192' : rawGroupId
-      const userId = socket.user?.userId || socket.id
-      const isDbConnected =
-        mongoose.connection.readyState === 1 &&
-        mongoose.isValidObjectId(stringGroupId) &&
-        mongoose.isValidObjectId(userId)
+      const stringGroupId = String(groupId || '')
+      const userId = socket.user.userId
+      if (!mongoose.isValidObjectId(stringGroupId)) {
+        socket.emit('chat:error', { message: 'Invalid study group ID' })
+        return
+      }
+      if (mongoose.connection.readyState !== 1) {
+        socket.emit('chat:error', { message: 'Chat data is temporarily unavailable' })
+        return
+      }
 
-      const groupDoc = isDbConnected ? await StudyGroup.findById(stringGroupId).select('name').lean() : null
-      const isLounge = (groupDoc && groupDoc.name === 'Student Lounge') || stringGroupId === '6adba5f22f2a151cd35c6192' || rawGroupId === 'g1'
-
-      if (!isLounge) {
-        if (process.env.NODE_ENV === 'production') {
-          const membership = await Membership.findOne({
-            userId: socket.user?.userId,
-            groupId: stringGroupId,
-            status: 'active',
-          })
-
-          if (!membership) {
-            socket.emit('chat:error', {
-              message: 'You are not an active member of this study group',
-            })
-            return
-          }
-        } else if (isDbConnected && socket.user?.userId) {
-          const membership = await Membership.findOne({
-            userId,
-            groupId: stringGroupId,
-            status: 'active',
-          })
-
-          if (!membership) {
-            socket.emit('chat:error', {
-              message: 'You are not an active member of this study group',
-            })
-            return
-          }
+      const groupDoc = await StudyGroup.findById(stringGroupId).select('name').lean()
+      if (!groupDoc) {
+        socket.emit('chat:error', { message: 'Study group not found' })
+        return
+      }
+      if (groupDoc.name !== 'Student Lounge') {
+        const membership = await Membership.findOne({
+          userId,
+          groupId: stringGroupId,
+          status: 'active',
+        })
+        if (!membership) {
+          socket.emit('chat:error', { message: 'You are not an active member of this study group' })
+          return
         }
       }
 
       socket.join(stringGroupId)
-      if (rawGroupId !== stringGroupId) {
-        socket.join(rawGroupId)
-      }
 
       // Track presence
       if (!groupPresence.has(stringGroupId)) {
@@ -110,7 +143,8 @@ const registerChatSocket = (io, socket) => {
 
   // 2. Group Room Leave
   socket.on('group:leave', (groupId) => {
-    const stringGroupId = String(groupId)
+    const stringGroupId = String(groupId || '')
+    if (!mongoose.isValidObjectId(stringGroupId) || !socket.rooms.has(stringGroupId)) return
     socket.leave(stringGroupId)
 
     if (groupPresence.has(stringGroupId)) {
@@ -125,12 +159,11 @@ const registerChatSocket = (io, socket) => {
     }
   })
 
-  // 3. Send Message (with Reply, Mentions, Attachments, and Fallback support)
+  // 3. Send Message (with Reply, Mentions, and Attachments)
   socket.on('message:send', async ({ groupId, content, replyTo, mentions = [], attachments = [], clientTempId }) => {
     try {
-      const rawGroupId = String(groupId)
-      const stringGroupId = rawGroupId === 'g1' ? '6adba5f22f2a151cd35c6192' : rawGroupId
-      const userId = socket.user?.userId || socket.id
+      const stringGroupId = String(groupId || '')
+      const userId = socket.user.userId
       const sender = getSenderInfo()
       const trimmedContent = (content || '').trim()
 
@@ -141,41 +174,29 @@ const registerChatSocket = (io, socket) => {
         return
       }
 
-      const isDbConnected =
-        mongoose.connection.readyState === 1 &&
-        mongoose.isValidObjectId(stringGroupId) &&
-        mongoose.isValidObjectId(userId)
+      if (!mongoose.isValidObjectId(stringGroupId)) {
+        socket.emit('chat:error', { message: 'Invalid study group ID' })
+        return
+      }
+      if (mongoose.connection.readyState !== 1) {
+        socket.emit('chat:error', { message: 'Chat data is temporarily unavailable' })
+        return
+      }
 
-      const groupDoc = isDbConnected ? await StudyGroup.findById(stringGroupId).select('name').lean() : null
-      const isLounge = (groupDoc && groupDoc.name === 'Student Lounge') || stringGroupId === '6adba5f22f2a151cd35c6192' || rawGroupId === 'g1'
-
-      if (!isLounge) {
-        if (process.env.NODE_ENV === 'production') {
-          const membership = await Membership.findOne({
-            userId: socket.user?.userId,
-            groupId: stringGroupId,
-            status: 'active',
-          })
-
-          if (!membership) {
-            socket.emit('chat:error', {
-              message: 'You are not an active member of this study group',
-            })
-            return
-          }
-        } else if (isDbConnected && socket.user?.userId) {
-          const membership = await Membership.findOne({
-            userId,
-            groupId: stringGroupId,
-            status: 'active',
-          })
-
-          if (!membership) {
-            socket.emit('chat:error', {
-              message: 'You are not an active member of this study group',
-            })
-            return
-          }
+      const groupDoc = await StudyGroup.findById(stringGroupId).select('name').lean()
+      if (!groupDoc) {
+        socket.emit('chat:error', { message: 'Study group not found' })
+        return
+      }
+      if (groupDoc.name !== 'Student Lounge') {
+        const membership = await Membership.findOne({
+          userId,
+          groupId: stringGroupId,
+          status: 'active',
+        })
+        if (!membership) {
+          socket.emit('chat:error', { message: 'You are not an active member of this study group' })
+          return
         }
       }
 
@@ -194,37 +215,18 @@ const registerChatSocket = (io, socket) => {
         }
       }
 
-      if (isDbConnected && socket.user?.userId) {
-        const message = await Message.create({
-          groupId: stringGroupId,
-          senderId: userId,
-          content: trimmedContent,
-          replyTo: replyTo || null,
-          mentions,
-          attachments,
-        })
+      const message = await Message.create({
+        groupId: stringGroupId,
+        senderId: userId,
+        content: trimmedContent,
+        replyTo: replyTo || null,
+        mentions,
+        attachments,
+      })
 
-        const populatedMessage = await message.populate('senderId', 'name profilePhoto')
-        const messageObj = populatedMessage.toObject ? populatedMessage.toObject() : populatedMessage
-        const roomsToNotify = rawGroupId && rawGroupId !== stringGroupId ? [stringGroupId, rawGroupId] : [stringGroupId]
-        io.to(roomsToNotify).emit('message:new', { ...messageObj, clientTempId })
-      } else {
-        // Fallback for development without DB connection
-        const mockMessage = {
-          _id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          groupId: stringGroupId,
-          senderId: sender,
-          content: trimmedContent,
-          replyTo: replyTo || null,
-          mentions,
-          attachments,
-          reactions: [],
-          pinned: false,
-          isEdited: false,
-          createdAt: new Date().toISOString(),
-        }
-        io.to(stringGroupId).emit('message:new', { ...mockMessage, clientTempId })
-      }
+      const populatedMessage = await message.populate('senderId', 'name profilePhoto')
+      const messageObj = populatedMessage.toObject ? populatedMessage.toObject() : populatedMessage
+      io.to(stringGroupId).emit('message:new', { ...messageObj, clientTempId })
     } catch (error) {
       console.error('Send message error:', error)
       socket.emit('chat:error', {
@@ -235,66 +237,163 @@ const registerChatSocket = (io, socket) => {
 
   // 4. Typing Indicator
   socket.on('typing:start', ({ groupId }) => {
-    const stringGroupId = String(groupId)
+    const stringGroupId = requireJoinedGroup(groupId)
+    if (!stringGroupId) return
     socket.to(stringGroupId).emit('typing:update', {
       groupId: stringGroupId,
-      userId: socket.user?.userId || socket.id,
-      userName: socket.user?.name || socket.handshake.auth?.userName || 'Student',
+      userId: socket.user.userId,
+      userName: socket.user.name || 'Student',
       isTyping: true,
     })
   })
 
   socket.on('typing:stop', ({ groupId }) => {
-    const stringGroupId = String(groupId)
+    const stringGroupId = requireJoinedGroup(groupId)
+    if (!stringGroupId) return
     socket.to(stringGroupId).emit('typing:update', {
       groupId: stringGroupId,
-      userId: socket.user?.userId || socket.id,
-      userName: socket.user?.name || socket.handshake.auth?.userName || 'Student',
+      userId: socket.user.userId,
+      userName: socket.user.name || 'Student',
       isTyping: false,
     })
   })
 
   // 5. Message Reactions
-  socket.on('message:react', ({ groupId, messageId, emoji }) => {
-    const stringGroupId = String(groupId)
-    io.to(stringGroupId).emit('message:reaction_update', {
-      groupId: stringGroupId,
-      messageId,
-      emoji,
-      userId: socket.user?.userId || socket.id,
-      userName: socket.user?.name || socket.handshake.auth?.userName || 'Student',
-    })
+  socket.on('message:react', async ({ groupId, messageId, emoji } = {}) => {
+    try {
+      const authorized = await getAuthorizedMessage(groupId, messageId)
+      if (!authorized) return
+      if (typeof emoji !== 'string' || !emoji.trim()) {
+        socket.emit('chat:error', { message: 'Emoji is required' })
+        return
+      }
+      const userId = socket.user.userId
+      const existingReaction = await Message.exists({
+        _id: messageId,
+        groupId: authorized.groupId,
+        reactions: { $elemMatch: { emoji: emoji.trim(), userId } },
+      })
+      if (existingReaction) {
+        await Message.updateOne(
+          { _id: messageId, groupId: authorized.groupId },
+          { $pull: { reactions: { emoji: emoji.trim(), userId } } },
+        )
+      } else {
+        await Message.updateOne(
+          { _id: messageId, groupId: authorized.groupId },
+          {
+            $push: {
+              reactions: {
+                emoji: emoji.trim(),
+                userId,
+                userName: socket.user.name || 'Student',
+              },
+            },
+          },
+        )
+      }
+      io.to(authorized.groupId).emit('message:reaction_update', {
+        groupId: authorized.groupId,
+        messageId,
+        emoji: emoji.trim(),
+        userId,
+        userName: socket.user.name || 'Student',
+        added: !existingReaction,
+      })
+    } catch (error) {
+      console.error('Chat reaction socket error:', error)
+      socket.emit('chat:error', { message: 'Unable to update message reaction' })
+    }
   })
 
   // 6. Live Message Edit
-  socket.on('message:edit', ({ groupId, messageId, content }) => {
-    const stringGroupId = String(groupId)
-    io.to(stringGroupId).emit('message:edited', {
-      groupId: stringGroupId,
-      messageId,
-      content,
-      isEdited: true,
-      editedAt: new Date().toISOString(),
-    })
+  socket.on('message:edit', async ({ groupId, messageId, content } = {}) => {
+    try {
+      const authorized = await getAuthorizedMessage(groupId, messageId)
+      if (!authorized) return
+      if (String(authorized.message.senderId) !== String(socket.user.userId)) {
+        socket.emit('chat:error', { message: 'You can only edit your own messages' })
+        return
+      }
+      if (typeof content !== 'string' || !content.trim()) {
+        socket.emit('chat:error', { message: 'Updated content is required' })
+        return
+      }
+      const editedAt = new Date()
+      await Message.updateOne(
+        { _id: messageId, groupId: authorized.groupId },
+        { $set: { content: content.trim(), isEdited: true, editedAt } },
+      )
+      io.to(authorized.groupId).emit('message:edited', {
+        groupId: authorized.groupId,
+        messageId,
+        content: content.trim(),
+        isEdited: true,
+        editedAt: editedAt.toISOString(),
+      })
+    } catch (error) {
+      console.error('Chat edit socket error:', error)
+      socket.emit('chat:error', { message: 'Unable to edit message' })
+    }
   })
 
   // 7. Live Message Delete
-  socket.on('message:delete', ({ groupId, messageId }) => {
-    const stringGroupId = String(groupId)
-    io.to(stringGroupId).emit('message:deleted', {
-      groupId: stringGroupId,
-      messageId,
-    })
+  socket.on('message:delete', async ({ groupId, messageId } = {}) => {
+    try {
+      const authorized = await getAuthorizedMessage(groupId, messageId)
+      if (!authorized) return
+      if (String(authorized.message.senderId) !== String(socket.user.userId)) {
+        const membership = await Membership.findOne({
+          userId: socket.user.userId,
+          groupId: authorized.groupId,
+          role: { $in: ['leader', 'admin'] },
+          status: 'active',
+        }).select('_id').lean()
+        if (!membership) {
+          socket.emit('chat:error', { message: 'You do not have permission to delete this message' })
+          return
+        }
+      }
+      const deletion = await Message.deleteOne({
+        _id: messageId,
+        groupId: authorized.groupId,
+      })
+      if (!deletion.deletedCount) {
+        socket.emit('chat:error', { message: 'Message not found in this study group' })
+        return
+      }
+      io.to(authorized.groupId).emit('message:deleted', {
+        groupId: authorized.groupId,
+        messageId,
+      })
+    } catch (error) {
+      console.error('Chat delete socket error:', error)
+      socket.emit('chat:error', { message: 'Unable to delete message' })
+    }
   })
 
   // 8. Live Pin/Unpin
-  socket.on('message:pin', ({ groupId, messageId, pinned }) => {
-    const stringGroupId = String(groupId)
-    io.to(stringGroupId).emit('message:pinned', {
-      groupId: stringGroupId,
-      messageId,
-      pinned,
-    })
+  socket.on('message:pin', async ({ groupId, messageId, pinned } = {}) => {
+    try {
+      const authorized = await getAuthorizedMessage(groupId, messageId)
+      if (!authorized) return
+      if (typeof pinned !== 'boolean') {
+        socket.emit('chat:error', { message: 'Pinned state must be a boolean' })
+        return
+      }
+      await Message.updateOne(
+        { _id: messageId, groupId: authorized.groupId },
+        { $set: { pinned } },
+      )
+      io.to(authorized.groupId).emit('message:pinned', {
+        groupId: authorized.groupId,
+        messageId,
+        pinned,
+      })
+    } catch (error) {
+      console.error('Chat pin socket error:', error)
+      socket.emit('chat:error', { message: 'Unable to update message pin' })
+    }
   })
 
   // 9. Disconnect Cleanup

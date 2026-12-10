@@ -167,8 +167,7 @@ export const getGroupById = async (request, response) => {
 export const getGroupMembers = async (request, response) => {
   try {
     const { id } = request.params
-    const rawId = String(id)
-    const stringGroupId = rawId === 'g1' ? '6adba5f22f2a151cd35c6192' : rawId
+    const stringGroupId = String(id)
 
     if (!mongoose.isValidObjectId(stringGroupId)) {
       return respondError(response, 400, 'Invalid group ID')
@@ -177,7 +176,7 @@ export const getGroupMembers = async (request, response) => {
     const group = await StudyGroup.findById(stringGroupId)
     if (!group) return respondError(response, 404, 'Group not found')
 
-    const isLounge = group.name === 'Student Lounge' || stringGroupId === '6adba5f22f2a151cd35c6192' || rawId === 'g1'
+    const isLounge = group.name === 'Student Lounge'
     if (isLounge) {
       const users = await User.find({}).select(userFields).limit(50).lean()
       return response.status(200).json({

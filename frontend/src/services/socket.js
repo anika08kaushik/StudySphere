@@ -40,7 +40,7 @@ export const connectSocket = (userOverride, tokenOverride) => {
 
   socket.auth = {
     token,
-    userId: user?._id || user?.id || 'u1',
+    userId: user?._id || user?.id,
     userName: user?.name || 'Student',
     profilePhoto: user?.profilePhoto || null,
   }

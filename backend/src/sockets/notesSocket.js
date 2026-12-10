@@ -12,7 +12,7 @@ const noteCollaborators = new Map()
 const getRoomName = (noteId) => `note:${noteId}`
 
 const getCollaboratorInfo = (socket, noteId) => {
-  const userId = socket.user?.userId || socket.id
+  const userId = socket.user.userId
   const userName = socket.user?.name || 'Student'
   const usedColors = Array.from(noteCollaborators.get(noteId)?.entries() || [])
     .filter(([socketId]) => socketId !== socket.id)
@@ -29,10 +29,7 @@ const getCollaboratorInfo = (socket, noteId) => {
 }
 
 const getNoteAccess = async (socket, noteId) => {
-  if (mongoose.connection.readyState !== 1 || !mongoose.isValidObjectId(noteId)) {
-    return process.env.NODE_ENV === 'production' ? null : { canView: true, canEdit: true }
-  }
-
+  if (mongoose.connection.readyState !== 1 || !mongoose.isValidObjectId(noteId)) return null
   if (!mongoose.isValidObjectId(socket.user?.userId)) return null
   const note = await Note.findById(noteId).select('groupId author permissions').lean()
   if (!note) return null
@@ -127,7 +124,7 @@ const registerNotesSocket = (io, socket) => {
       update,
       cursor,
       title,
-      userId: socket.user?.userId || socket.id,
+      userId: socket.user.userId,
       userName: socket.user?.name || 'Student',
     })
   })
@@ -143,7 +140,7 @@ const registerNotesSocket = (io, socket) => {
     }
     socket.to(getRoomName(key)).emit('note:cursor_update', {
       noteId: key,
-      userId: socket.user?.userId || socket.id,
+      userId: socket.user.userId,
       userName: socket.user?.name || 'Student',
       cursor: Number.isInteger(cursor) ? cursor : null,
       selection: Number.isInteger(selection) ? selection : null,

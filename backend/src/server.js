@@ -37,6 +37,13 @@ app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:5173' }))
 app.use(express.json({ limit: '25mb' }))
 app.use(express.urlencoded({ extended: true, limit: '25mb' }))
 
+app.get('/api/health', (_request, response) => {
+  response.status(200).json({
+    success: true,
+    message: 'StudySphere API is running',
+  })
+})
+
 app.use('/api/tasks', taskRoutes)
 app.use('/api/focus', focusRoutes)
 app.use('/api/analytics', analyticsRoutes)
@@ -58,13 +65,6 @@ app.use('/api/auth', authRoutes)
 app.use('/api/users', userRoutes)
 app.use('/api/groups', groupRoutes)
 app.use('/api/admin', adminRoutes)
-
-app.get('/api/health', (_request, response) => {
-  response.status(200).json({
-    success: true,
-    message: 'StudySphere API is running',
-  })
-})
 
 const io = new Server(httpServer, {
   cors: { origin: process.env.CLIENT_URL || 'http://localhost:5173' },

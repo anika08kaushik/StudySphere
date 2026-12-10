@@ -1,11 +1,9 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
-import { useApp } from '../context/AppContext'
 import api from '../services/api'
 import taskService from '../services/taskService'
 import focusService from '../services/focusService'
-import Avatar from '../components/ui/Avatar'
 import PersonalAnalyticsPanel from '../components/analytics/PersonalAnalyticsPanel'
 import FocusReportPanel from '../components/focus/FocusReportPanel'
 
@@ -18,23 +16,21 @@ const formatMinutes = (seconds) => {
 
 export default function Dashboard() {
   const { user } = useAuth()
-  const { avatarConfig } = useApp()
+  const userName = user?.name?.split(' ')[0] || 'Student'
 
-  const userName = avatarConfig?.name || user?.name?.split(' ')[0] || 'Anika'
-
-  // Real study-life data (Phase 8): focus stats, tasks and groups
   const [focusStats, setFocusStats] = useState(null)
   const [tasks, setTasks] = useState([])
   const [groupCount, setGroupCount] = useState(null)
   const [dLoading, setDLoading] = useState(true)
-  const [dError, setDError] = useState('')
+  const [loadErrors, setLoadErrors] = useState({})
+  const [currentTime, setCurrentTime] = useState(null)
 
   useEffect(() => {
     let cancelled = false
 
     const load = async () => {
       setDLoading(true)
-      setDError('')
+      setLoadErrors({})
       try {
         const [statsRes, tasksRes, groupsRes] = await Promise.allSettled([
           focusService.getFocusStats(),
@@ -44,13 +40,15 @@ export default function Dashboard() {
 
         if (cancelled) return
 
+        setCurrentTime(Date.now())
+        const errors = {}
         if (statsRes.status === 'fulfilled') setFocusStats(statsRes.value.data?.data || null)
+        else errors.focus = 'Unable to load focus statistics.'
         if (tasksRes.status === 'fulfilled') setTasks(tasksRes.value.data?.data || [])
+        else errors.tasks = 'Unable to load your tasks.'
         if (groupsRes.status === 'fulfilled') setGroupCount((groupsRes.value.data?.data || []).length)
-
-        if (statsRes.status === 'rejected' && tasksRes.status === 'rejected') {
-          setDError('Unable to load your study data right now.')
-        }
+        else errors.groups = 'Unable to load your groups.'
+        setLoadErrors(errors)
       } finally {
         if (!cancelled) setDLoading(false)
       }
@@ -64,9 +62,10 @@ export default function Dashboard() {
 
   const pendingTasks = tasks.filter((t) => t.status !== 'COMPLETED')
   const upcomingDeadlines = pendingTasks
-    .filter((t) => t.deadline && new Date(t.deadline).getTime() >= Date.now() - 3 * 24 * 60 * 60 * 1000)
+    .filter((t) => currentTime !== null && t.deadline && new Date(t.deadline).getTime() >= currentTime - 3 * 24 * 60 * 60 * 1000)
     .sort((a, b) => new Date(a.deadline) - new Date(b.deadline))
     .slice(0, 5)
+  const hasLoadError = Object.keys(loadErrors).length > 0
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -79,7 +78,7 @@ export default function Dashboard() {
               <span>WELCOME TO STUDYSPHERE CAMPUS</span>
             </div>
             <h1 className="text-2xl md:text-3xl font-extrabold text-[#493A63] tracking-tight">
-              Good evening, {userName} 🌙
+              Welcome back, {userName}
             </h1>
             <p className="text-sm md:text-base text-[#776B88] mt-1">
               Where do you want to study today? Choose a location on campus.
@@ -102,7 +101,7 @@ export default function Dashboard() {
             <span className="text-xl">🏫</span>
             <h2 className="text-lg font-bold text-[#493A63]">DIGITAL CAMPUS MAP</h2>
           </div>
-          <span className="text-xs text-[#776B88] font-medium">3 active study areas</span>
+          <span className="text-xs text-[#776B88] font-medium">Explore study spaces and groups</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -120,11 +119,11 @@ export default function Dashboard() {
               </div>
               <h3 className="text-base font-bold text-[#493A63]">Virtual Library</h3>
               <p className="text-xs text-[#776B88] mt-1">
-                Cozy 3D study hall with seating avatars & quiet focus atmosphere.
+                Choose a desk and start a focused study session.
               </p>
             </div>
             <div className="flex items-center justify-between text-xs font-semibold text-[#9B7EDB] pt-2 border-t border-[#E8E0F2]/50">
-              <span>3 Students Seated</span>
+              <span>Open the study space</span>
               <span className="group-hover:translate-x-1 transition-transform">Enter →</span>
             </div>
           </Link>
@@ -147,7 +146,13 @@ export default function Dashboard() {
               </p>
             </div>
             <div className="flex items-center justify-between text-xs font-semibold text-[#E58C6B] pt-2 border-t border-[#F8DCD0]/50">
-              <span>3 Active Groups</span>
+              <span>
+                {groupCount !== null
+                  ? `${groupCount} group${groupCount === 1 ? '' : 's'}`
+                  : dLoading
+                    ? 'Loading groups…'
+                    : 'Groups unavailable'}
+              </span>
               <span className="group-hover:translate-x-1 transition-transform">Explore →</span>
             </div>
           </Link>
@@ -170,7 +175,7 @@ export default function Dashboard() {
               </p>
             </div>
             <div className="flex items-center justify-between text-xs font-semibold text-[#5B8F62] pt-2 border-t border-[#D9E8DC]/50">
-              <span>8 Students Online</span>
+              <span>Start a conversation</span>
               <span className="group-hover:translate-x-1 transition-transform">Join Lounge →</span>
             </div>
           </Link>
@@ -182,9 +187,9 @@ export default function Dashboard() {
         <h2 className="text-xs font-bold text-[#776B88] uppercase tracking-wider mb-3">
           YOUR STUDY LIFE
         </h2>
-        {dError && (
+        {hasLoadError && (
           <div className="card-soft p-4 bg-rose-50 border-rose-200 text-xs font-semibold text-rose-700 mb-4">
-            ⚠ {dError}
+            ⚠ Some study data could not be loaded. Individual cards show where data is unavailable.
           </div>
         )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -194,7 +199,13 @@ export default function Dashboard() {
             </div>
             <div>
               <p className="text-2xl font-extrabold text-[#493A63]">
-                {focusStats ? `${focusStats.currentStreak} Days` : '★ Days'}
+                {focusStats
+                  ? `${focusStats.currentStreak} Days`
+                  : dLoading
+                    ? 'Loading…'
+                    : loadErrors.focus
+                      ? 'Unavailable'
+                      : '0 Days'}
               </p>
               <p className="text-xs text-[#776B88] font-medium">Active Focus Streak</p>
             </div>
@@ -206,7 +217,13 @@ export default function Dashboard() {
             </div>
             <div>
               <p className="text-2xl font-extrabold text-[#493A63]">
-                {focusStats ? formatMinutes(focusStats.todaySeconds) : '★'}
+                {focusStats
+                  ? formatMinutes(focusStats.todaySeconds)
+                  : dLoading
+                    ? 'Loading…'
+                    : loadErrors.focus
+                      ? 'Unavailable'
+                      : '0m'}
               </p>
               <p className="text-xs text-[#776B88] font-medium">Total Focus Today</p>
             </div>
@@ -218,7 +235,11 @@ export default function Dashboard() {
             </div>
             <div>
               <p className="text-2xl font-extrabold text-[#493A63]">
-                {groupCount !== null ? `${groupCount} Group${groupCount === 1 ? '' : 's'}` : '★ Groups'}
+                {groupCount !== null
+                  ? `${groupCount} Group${groupCount === 1 ? '' : 's'}`
+                  : dLoading
+                    ? 'Loading…'
+                    : 'Unavailable'}
               </p>
               <p className="text-xs text-[#776B88] font-medium">Study Communities</p>
             </div>
@@ -237,27 +258,15 @@ export default function Dashboard() {
               <span className="text-xs font-bold uppercase tracking-wider text-[#9B7EDB]">
                 CONTINUE STUDYING
               </span>
-              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                Live Now
-              </span>
             </div>
             <h3 className="text-lg font-bold text-[#493A63]">📚 Virtual Library</h3>
             <p className="text-xs text-[#776B88] mt-1 mb-4">
-              Step back into your study desk and resume your timer.
+              Open the study space to start or resume a focus session.
             </p>
 
-            <div className="flex items-center gap-3 p-3.5 rounded-xl bg-[#F8F5FF] border border-[#E8E0F2] mb-4">
-              <div className="flex -space-x-2">
-                <Avatar name="Maya" size="sm" status="focusing" />
-                <Avatar name="Alex" size="sm" status="focusing" />
-                <Avatar name="Sam" size="sm" status="focusing" />
-              </div>
-              <div className="text-xs">
-                <p className="font-semibold text-[#493A63]">Maya, Alex & Sam</p>
-                <p className="text-[#776B88]">3 students currently studying</p>
-              </div>
-            </div>
+            <p className="text-xs text-[#776B88] p-3.5 rounded-xl bg-[#F8F5FF] border border-[#E8E0F2] mb-4">
+              Choose a desk and invite your group to study together.
+            </p>
           </div>
 
           <Link
@@ -276,7 +285,7 @@ export default function Dashboard() {
               📌 PENDING TASKS & DEADLINES
             </h3>
             <Link to="/tasks" className="text-xs text-[#9B7EDB] font-semibold cursor-pointer hover:underline">
-              {pendingTasks.length} pending ‧ View all
+              {dLoading ? 'Loading' : loadErrors.tasks ? 'Unavailable' : `${pendingTasks.length} pending`} · View all
             </Link>
           </div>
 
@@ -289,11 +298,17 @@ export default function Dashboard() {
                 </div>
               ))}
             </div>
+          ) : loadErrors.tasks ? (
+            <div role="alert" className="p-6 text-center text-xs font-semibold text-rose-700">
+              {loadErrors.tasks}
+            </div>
           ) : pendingTasks.length === 0 ? (
             <div className="p-6 text-center">
               <p className="text-3xl mb-2">🎉</p>
-              <p className="text-xs font-bold text-[#493A63]">All tasks completed!</p>
-              <p className="text-xs text-[#776B88] mt-0.5">Create new tasks on your Kanban board.</p>
+              <p className="text-xs font-bold text-[#493A63]">
+                {tasks.length === 0 ? 'No tasks yet' : 'No pending tasks'}
+              </p>
+              <p className="text-xs text-[#776B88] mt-0.5">Manage tasks on your task board.</p>
             </div>
           ) : (
             <div className="space-y-3">

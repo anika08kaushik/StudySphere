@@ -23,7 +23,6 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     const activeToken = getStoredToken()
     if (activeToken) {
-      setToken(activeToken)
       if (!sessionStorage.getItem('studysphere_token')) {
         sessionStorage.setItem('studysphere_token', activeToken)
       }

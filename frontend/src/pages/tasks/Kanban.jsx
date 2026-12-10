@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import taskService from '../../services/taskService'
 import api from '../../services/api'
 
@@ -49,7 +49,10 @@ export default function Kanban() {
   const [taskList, setTaskList] = useState([])
   const [groups, setGroups] = useState([])
   const [selectedGroupId, setSelectedGroupId] = useState('')
-  const [groupMembers, setGroupMembers] = useState([])
+  const [groupMembersState, setGroupMembersState] = useState({ groupId: '', members: [] })
+  const [groupMembersError, setGroupMembersError] = useState('')
+  const groupMembers =
+    groupMembersState.groupId === selectedGroupId ? groupMembersState.members : []
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -88,28 +91,20 @@ export default function Kanban() {
     const loadGroups = async () => {
       try {
         setError('')
-        let loadedGroups = []
-        try {
-          const resMe = await api.get('/groups/me')
-          loadedGroups = resMe.data?.data || []
-        } catch {
-          // fallback to all groups
-          const resAll = await api.get('/groups')
-          loadedGroups = resAll.data?.data || []
-        }
-
-        if (loadedGroups.length === 0) {
-          const resAll = await api.get('/groups')
-          loadedGroups = resAll.data?.data || []
-        }
+        const response = await api.get('/groups/me')
+        const loadedGroups = response.data?.data
+        if (!Array.isArray(loadedGroups)) throw new Error('The groups response was invalid.')
 
         setGroups(loadedGroups)
         if (loadedGroups.length > 0) {
           setSelectedGroupId(String(loadedGroups[0]._id))
+        } else {
+          setLoading(false)
         }
       } catch (err) {
         console.error('Unable to load groups:', err)
         setError(err.response?.data?.message || 'Unable to load study groups')
+        setLoading(false)
       }
     }
 
@@ -118,50 +113,81 @@ export default function Kanban() {
 
   // Load group members when selected group changes
   useEffect(() => {
-    if (!selectedGroupId) {
-      setGroupMembers([])
-      return
-    }
+    if (!selectedGroupId) return undefined
 
+    let cancelled = false
     const loadMembers = async () => {
       try {
         const res = await api.get(`/groups/${selectedGroupId}/members`)
-        const membersData = Array.isArray(res.data?.data) ? res.data.data : []
-        setGroupMembers(membersData)
+        const membersData = res.data?.data
+        if (!Array.isArray(membersData)) throw new Error('The group members response was invalid.')
+        if (!cancelled) {
+          setGroupMembersState({ groupId: selectedGroupId, members: membersData })
+          setGroupMembersError('')
+        }
       } catch (err) {
-        console.warn('Unable to load members for group:', err.message)
-        setGroupMembers([])
+        if (!cancelled) {
+          console.warn('Unable to load members for group:', err.message)
+          setGroupMembersState({ groupId: selectedGroupId, members: [] })
+          setGroupMembersError(err.response?.data?.message || err.message || 'Unable to load group members')
+        }
       }
     }
 
     loadMembers()
+    return () => {
+      cancelled = true
+    }
   }, [selectedGroupId])
 
   // Load Tasks whenever selected group changes
-  const fetchTasks = async (groupId = selectedGroupId) => {
-    try {
-      setLoading(true)
-      setError('')
+  const requestTasks = useCallback(async (groupId) => {
+    const response = await taskService.getTasks(groupId)
+    const tasks = response.data?.data
+    if (!Array.isArray(tasks)) throw new Error('The tasks response was invalid.')
+    return tasks.map(normalizeTask)
+  }, [])
 
-      const response = await taskService.getTasks(groupId)
-      const tasks = response.data?.data || []
-      setTaskList(tasks.map(normalizeTask))
+  const fetchTasks = async (groupId = selectedGroupId) => {
+    if (!groupId) return
+    setLoading(true)
+    setError('')
+    try {
+      setTaskList(await requestTasks(groupId))
     } catch (err) {
       console.error('Unable to load tasks:', err)
-      setError(err.response?.data?.message || 'Unable to load tasks')
+      setError(err.response?.data?.message || err.message || 'Unable to load tasks')
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-    if (selectedGroupId) {
-      fetchTasks(selectedGroupId)
-    } else {
-      setTaskList([])
-      setLoading(false)
+    if (!selectedGroupId) return undefined
+
+    let cancelled = false
+    const loadTasks = async () => {
+      try {
+        const tasks = await requestTasks(selectedGroupId)
+        if (!cancelled) {
+          setTaskList(tasks)
+          setError('')
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Unable to load tasks:', err)
+          setError(err.response?.data?.message || err.message || 'Unable to load tasks')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
     }
-  }, [selectedGroupId])
+
+    loadTasks()
+    return () => {
+      cancelled = true
+    }
+  }, [selectedGroupId, requestTasks])
 
   // Add task checklist item helper
   const handleAddChecklistItem = (e) => {
@@ -398,7 +424,12 @@ export default function Kanban() {
               <select
                 id="group-select"
                 value={selectedGroupId}
-                onChange={(e) => setSelectedGroupId(e.target.value)}
+                onChange={(e) => {
+                  setLoading(true)
+                  setError('')
+                  setGroupMembersError('')
+                  setSelectedGroupId(e.target.value)
+                }}
                 className="px-3 py-2 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-[#493A63] font-bold text-xs focus:outline-none focus:border-[#9B7EDB] shadow-2xs"
               >
                 {groups.map((group) => (
@@ -443,6 +474,11 @@ export default function Kanban() {
             ✕
           </button>
         </div>
+      )}
+      {groupMembersError && (
+        <p role="alert" className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-3.5 text-xs">
+          {groupMembersError}
+        </p>
       )}
 
       {/* No Groups Empty State */}
