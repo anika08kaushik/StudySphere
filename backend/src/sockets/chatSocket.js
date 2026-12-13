@@ -224,7 +224,7 @@ const registerChatSocket = (io, socket) => {
         attachments,
       })
 
-      const populatedMessage = await message.populate('senderId', 'name profilePhoto')
+      const populatedMessage = await message.populate('senderId', 'name profilePhoto messageBubbleColor')
       const messageObj = populatedMessage.toObject ? populatedMessage.toObject() : populatedMessage
       io.to(stringGroupId).emit('message:new', { ...messageObj, clientTempId })
     } catch (error) {

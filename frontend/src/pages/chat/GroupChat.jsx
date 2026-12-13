@@ -13,6 +13,14 @@ import socket, {
 } from '../../services/socket'
 
 const EMOJI_OPTIONS = ['👍', '❤️', '💡', '🔥', '👏', '🎉']
+const MESSAGE_BUBBLE_COLORS = [
+  { name: 'Lavender', value: '#EDE5FA' },
+  { name: 'Mint', value: '#E5F2E8' },
+  { name: 'Pastel blue', value: '#E5EFF9' },
+  { name: 'Soft pink', value: '#F9E7EF' },
+  { name: 'Warm cream', value: '#FBF0D9' },
+]
+const DEFAULT_MESSAGE_BUBBLE_COLOR = MESSAGE_BUBBLE_COLORS[0].value
 
 const normalizeReactions = (reactions = []) => {
   const grouped = new Map()
@@ -28,7 +36,7 @@ const normalizeReactions = (reactions = []) => {
 }
 
 export default function GroupChat({ groupId, members = [] }) {
-  const { user, token } = useAuth()
+  const { user, token, updateUser } = useAuth()
   const [loungeGroupId, setLoungeGroupId] = useState('')
   const activeGroupId = groupId || loungeGroupId
   const [msgList, setMsgList] = useState([])
@@ -47,6 +55,10 @@ export default function GroupChat({ groupId, members = [] }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [activeReactionPicker, setActiveReactionPicker] = useState(null)
   const [pinnedMessage, setPinnedMessage] = useState(null)
+  const [messageBubbleColor, setMessageBubbleColor] = useState(
+    user?.messageBubbleColor || DEFAULT_MESSAGE_BUBBLE_COLOR,
+  )
+  const [savingMessageColor, setSavingMessageColor] = useState(false)
 
   // Mentions State
   const [showMentionSuggestions, setShowMentionSuggestions] = useState(false)
@@ -61,6 +73,8 @@ export default function GroupChat({ groupId, members = [] }) {
 
   const currentUserId = user?.id || user?._id || ''
   const currentUserName = user?.name || 'Student'
+  const currentUserProfilePhoto = user?.profilePhoto || null
+  const isStudentLounge = !groupId
 
   const getMemberDisplayName = (member) => {
     if (member?.name && member.name !== 'Classmate' && member.name !== 'Student') {
@@ -135,7 +149,7 @@ export default function GroupChat({ groupId, members = [] }) {
   }, [onlineMembers, members, roomMembers, msgList, currentUserId])
 
   // Helper to highlight @mentions smoothly in chat bubbles
-  const renderMessageContent = (content, isMe) => {
+  const renderMessageContent = (content) => {
     if (!content) return null
     const wordsAndMentions = content.split(/(@[\w-]+)/g)
     return wordsAndMentions.map((part, i) => {
@@ -143,18 +157,34 @@ export default function GroupChat({ groupId, members = [] }) {
         return (
           <span
             key={i}
-            className={`font-bold px-1.5 py-0.5 rounded-md text-[11px] inline-block ${
-              isMe
-                ? 'bg-white/30 text-white font-extrabold'
-                : 'bg-[#E9DFFF] text-[#6B46C1] border border-[#C9B8E8]'
-            }`}
+            className="inline-block rounded-md border border-[#C9B8E8] bg-white/80 px-1.5 py-0.5 text-[11px] font-extrabold text-[#6B46C1]"
           >
             {part}
           </span>
         )
       }
+
       return <span key={i}>{part}</span>
     })
+  }
+
+  const handleMessageColorChange = async (color) => {
+    if (savingMessageColor || color === messageBubbleColor) return
+    setSavingMessageColor(true)
+    setChatOperationError('')
+    try {
+      const response = await api.put('/users/profile', { messageBubbleColor: color })
+      const savedColor = response.data?.data?.messageBubbleColor
+      if (!MESSAGE_BUBBLE_COLORS.some((option) => option.value === savedColor)) {
+        throw new Error('The saved message color response was invalid.')
+      }
+      setMessageBubbleColor(savedColor)
+      updateUser({ messageBubbleColor: savedColor })
+    } catch (error) {
+      setChatOperationError(error.response?.data?.message || error.message || 'Unable to save message color.')
+    } finally {
+      setSavingMessageColor(false)
+    }
   }
 
   useEffect(() => {
@@ -334,7 +364,10 @@ export default function GroupChat({ groupId, members = [] }) {
     }
 
     loadMessages()
-    connectSocket(user, token)
+    connectSocket(
+      { id: currentUserId, name: currentUserName, profilePhoto: currentUserProfilePhoto },
+      token,
+    )
     joinGroup(activeGroupId)
 
     socket.on('message:new', handleNewMessage)
@@ -358,7 +391,7 @@ export default function GroupChat({ groupId, members = [] }) {
       leaveGroup(activeGroupId)
       cancelled = true
     }
-  }, [activeGroupId, currentUserId, user, token])
+  }, [activeGroupId, currentUserId, currentUserName, currentUserProfilePhoto, token])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -468,7 +501,8 @@ export default function GroupChat({ groupId, members = [] }) {
         _id: currentUserId,
         id: currentUserId,
         name: currentUserName,
-        profilePhoto: user?.profilePhoto || null,
+        profilePhoto: currentUserProfilePhoto,
+        messageBubbleColor,
       },
       content: input.trim(),
       replyTo: payloadReply,
@@ -585,6 +619,31 @@ export default function GroupChat({ groupId, members = [] }) {
               {onlineMembers.length} Online
             </span>
           </div>
+
+          {isStudentLounge && (
+            <div className="flex items-center gap-2 rounded-xl border border-[#E8E0F2] bg-white px-3 py-2">
+              <span className="text-[10px] font-bold text-[#776B88]">Bubble colour</span>
+              <div role="group" aria-label="Choose your Student Lounge message colour" className="flex items-center gap-1">
+                {MESSAGE_BUBBLE_COLORS.map((color) => (
+                  <button
+                    key={color.value}
+                    type="button"
+                    aria-label={`${color.name} message colour`}
+                    aria-pressed={messageBubbleColor === color.value}
+                    title={color.name}
+                    disabled={savingMessageColor}
+                    onClick={() => handleMessageColorChange(color.value)}
+                    className={`h-6 w-6 rounded-full border transition-transform hover:scale-110 disabled:opacity-60 ${
+                      messageBubbleColor === color.value
+                        ? 'border-[#493A63] ring-2 ring-[#9B7EDB]/40 ring-offset-1'
+                        : 'border-[#493A63]/20'
+                    }`}
+                    style={{ backgroundColor: color.value }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -693,7 +752,7 @@ export default function GroupChat({ groupId, members = [] }) {
                     {message.replyTo && (
                       <div
                         className={`text-[10px] p-2 rounded-xl mb-1 border italic text-[#776B88] ${
-                          isMe ? 'bg-[#9B7EDB]/20 border-[#9B7EDB]/30 text-left' : 'bg-white border-[#E8E0F2]'
+                          isMe ? 'bg-white/75 border-[#493A63]/10 text-left' : 'bg-white border-[#E8E0F2]'
                         }`}
                       >
                         <span className="font-bold text-[#493A63]">Replying to {message.replyTo.senderName}:</span>{' '}
@@ -727,24 +786,27 @@ export default function GroupChat({ groupId, members = [] }) {
                       </div>
                     ) : (
                       <div
-                        className={`px-4 py-2.5 rounded-2xl text-xs font-medium leading-relaxed relative ${
-                          isMe
-                            ? 'bg-[#9B7EDB] text-white rounded-tr-none shadow-xs'
-                            : 'bg-white border border-[#E8E0F2] text-[#493A63] rounded-tl-none shadow-xs'
+                        className={`relative rounded-2xl border border-[#493A63]/10 px-4 py-2.5 text-xs font-medium leading-relaxed text-[#493A63] shadow-xs ${
+                          isMe ? 'rounded-tr-none' : 'rounded-tl-none'
                         }`}
+                        style={{
+                          backgroundColor: isMe
+                            ? messageBubbleColor
+                            : MESSAGE_BUBBLE_COLORS.some((color) => color.value === message.senderId?.messageBubbleColor)
+                              ? message.senderId.messageBubbleColor
+                              : DEFAULT_MESSAGE_BUBBLE_COLOR,
+                        }}
                       >
                         {/* Highlights @mentions */}
-                        {renderMessageContent(message.content, isMe)}
+                        {renderMessageContent(message.content)}
 
                         {/* File Attachments */}
                         {message.attachments && message.attachments.length > 0 && (
-                          <div className={`space-y-1.5 ${message.content ? 'mt-2 pt-2 border-t border-white/20' : ''}`}>
+                          <div className={`space-y-1.5 ${message.content ? 'mt-2 border-t border-[#493A63]/15 pt-2' : ''}`}>
                             {message.attachments.map((att, i) => (
                               <div
                                 key={i}
-                                className={`flex items-center gap-2 p-2 rounded-xl text-xs ${
-                                  isMe ? 'bg-white/20 text-white' : 'bg-[#F8F5FF] text-[#493A63]'
-                                }`}
+                                className="flex items-center gap-2 rounded-xl bg-white/75 p-2 text-xs text-[#493A63]"
                               >
                                 <span>{att.fileType === 'pdf' ? '📄' : att.fileType === 'image' ? '🖼️' : '📎'}</span>
                                 {att.url ? (

@@ -3,6 +3,7 @@ import authMiddleware from '../middleware/authMiddleware.js'
 import {
   getNotifications,
   markNotificationRead,
+  markNotificationUnread,
   markAllNotificationsRead,
 } from '../controllers/notificationController.js'
 
@@ -12,6 +13,7 @@ router.use(authMiddleware)
 
 router.get('/', getNotifications)
 router.patch('/:id/read', markNotificationRead)
+router.patch('/:id/unread', markNotificationUnread)
 router.patch('/read-all', markAllNotificationsRead)
 
 export default router

@@ -37,6 +37,11 @@ const userSchema = new mongoose.Schema(
     skills: [String],
     bio: String,
     profilePhoto: String,
+    messageBubbleColor: {
+      type: String,
+      enum: ['#EDE5FA', '#E5F2E8', '#E5EFF9', '#F9E7EF', '#FBF0D9'],
+      default: '#EDE5FA',
+    },
   },
   { timestamps: true },
 )

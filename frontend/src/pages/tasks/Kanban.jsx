@@ -7,33 +7,33 @@ const COLUMNS = [
     id: 'TODO',
     label: 'To Do',
     icon: '📝',
-    bg: 'bg-[#F8F5FF]',
-    border: 'border-[#C9B8E8]',
-    accent: '#9B7EDB',
+    backgroundColor: '#FFF2DF',
+    border: 'border-[#D5B77E]',
+    accent: '#A47C42',
   },
   {
     id: 'IN_PROGRESS',
     label: 'In Progress',
     icon: '⚡',
-    bg: 'bg-[#FCF9EE]',
-    border: 'border-[#F6D98B]',
-    accent: '#D97706',
+    backgroundColor: '#E5F0FA',
+    border: 'border-[#8FAFC2]',
+    accent: '#4D829A',
   },
   {
     id: 'REVIEW',
-    label: 'Review',
+    label: 'In Review',
     icon: '👀',
-    bg: 'bg-[#F3ECFE]',
-    border: 'border-[#B193E3]',
-    accent: '#7A58C1',
+    backgroundColor: '#FBE8EE',
+    border: 'border-[#D19BAA]',
+    accent: '#B86E7D',
   },
   {
     id: 'COMPLETED',
     label: 'Completed',
     icon: '✅',
-    bg: 'bg-[#F2F7F3]',
-    border: 'border-[#BFD8C0]',
-    accent: '#10B981',
+    backgroundColor: '#E6F3E9',
+    border: 'border-[#91B99A]',
+    accent: '#4C8A78',
   },
 ]
 
@@ -498,7 +498,8 @@ export default function Kanban() {
           {COLUMNS.map((col) => (
             <div
               key={col.id}
-              className={`card-soft p-4 ${col.bg} border ${col.border} min-h-[460px] animate-pulse space-y-3`}
+              className={`card-soft p-4 border ${col.border} min-h-[460px] animate-pulse space-y-3`}
+              style={{ backgroundColor: col.backgroundColor }}
             >
               <div className="h-6 bg-white/70 rounded-md w-3/4"></div>
               <div className="h-28 bg-white/60 rounded-xl"></div>
@@ -515,13 +516,24 @@ export default function Kanban() {
             return (
               <div
                 key={col.id}
-                className={`card-soft p-4 ${col.bg} border ${col.border} flex flex-col h-full min-h-[500px] shadow-2xs transition-all`}
+                className={`card-soft flex h-full min-h-[500px] flex-col border ${col.border} p-4 shadow-[0_10px_24px_rgba(73,58,99,.1)] transition-shadow hover:shadow-[0_14px_30px_rgba(73,58,99,.14)]`}
+                style={{ backgroundColor: col.backgroundColor }}
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  const taskId = event.dataTransfer.getData('text/plain')
+                  const draggedTask = taskList.find((task) => task._id === taskId)
+                  if (draggedTask && draggedTask.status !== col.id) {
+                    moveTaskStatus(taskId, col.id)
+                  }
+                }}
               >
                 {/* Column Header */}
-                <div className="flex items-center justify-between pb-3 border-b border-[#E8E0F2] mb-3">
+                <div className="mb-3 flex items-center justify-between border-b border-[#493A63]/15 pb-3">
                   <div className="flex items-center gap-2">
+                    <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: col.accent }} />
                     <span className="text-base">{col.icon}</span>
-                    <h2 className="text-xs font-black uppercase tracking-wider text-[#493A63]">
+                    <h2 className="text-sm font-black uppercase tracking-wide text-[#493A63] sm:text-base">
                       {col.label}
                     </h2>
                   </div>
@@ -544,7 +556,10 @@ export default function Kanban() {
                 <div className="space-y-3 flex-1 overflow-y-auto pr-1">
                   {colTasks.length === 0 ? (
                     /* Column Empty State */
-                    <div className="h-44 border-2 border-dashed border-[#E8E0F2] rounded-xl flex flex-col items-center justify-center p-4 text-center">
+                    <div
+                      className="flex h-44 flex-col items-center justify-center rounded-xl border-2 border-dashed p-4 text-center"
+                      style={{ borderColor: `${col.accent}80` }}
+                    >
                       <span className="text-2xl mb-1 opacity-60">{col.icon}</span>
                       <p className="text-xs font-bold text-[#776B88]">No tasks in {col.label}</p>
                       <button
@@ -567,12 +582,21 @@ export default function Kanban() {
                       return (
                         <div
                           key={task._id}
-                          className="card-soft p-3.5 bg-white border-[#E8E0F2] hover:border-[#9B7EDB] transition-all flex flex-col justify-between shadow-xs group"
+                          draggable
+                          onDragStart={(event) => {
+                            if (event.target.closest('button,input,textarea,select')) {
+                              event.preventDefault()
+                              return
+                            }
+                            event.dataTransfer.setData('text/plain', task._id)
+                            event.dataTransfer.effectAllowed = 'move'
+                          }}
+                          className="card-soft group flex cursor-grab flex-col justify-between border-[#E8E0F2] bg-white p-4 shadow-[0_4px_14px_rgba(73,58,99,.1)] transition-all hover:-translate-y-0.5 hover:border-[#9B7EDB] hover:shadow-[0_8px_20px_rgba(73,58,99,.14)] active:cursor-grabbing"
                         >
                           <div>
                             {/* Card Header: Title & Actions */}
                             <div className="flex items-start justify-between gap-2 mb-1.5">
-                              <h3 className="text-xs font-bold text-[#493A63] leading-snug break-words">
+                              <h3 className="text-sm font-bold text-[#493A63] leading-snug break-words">
                                 {task.title}
                               </h3>
 
@@ -596,7 +620,7 @@ export default function Kanban() {
 
                             {/* Description preview */}
                             {task.description && (
-                              <p className="text-[11px] text-[#776B88] line-clamp-2 mb-2">
+                              <p className="text-xs text-[#625675] line-clamp-2 mb-2">
                                 {task.description}
                               </p>
                             )}
@@ -709,7 +733,7 @@ export default function Kanban() {
                             {col.id !== 'TODO' && (
                               <button
                                 onClick={() => moveTaskStatus(task._id, 'TODO')}
-                                className="px-1.5 py-0.5 rounded-lg text-[9px] font-bold bg-[#F8F5FF] hover:bg-[#E9DFFF] text-[#493A63] border border-[#E8E0F2] cursor-pointer"
+                                className="rounded-lg border border-[#BEA9DD] bg-[#F0EAF8] px-2 py-1 text-[10px] font-bold text-[#493A63] transition-colors hover:bg-[#E1D5F0] cursor-pointer"
                               >
                                 ← To Do
                               </button>
@@ -718,25 +742,25 @@ export default function Kanban() {
                             {col.id !== 'IN_PROGRESS' && (
                               <button
                                 onClick={() => moveTaskStatus(task._id, 'IN_PROGRESS')}
-                                className="px-1.5 py-0.5 rounded-lg text-[9px] font-bold bg-[#FCF9EE] hover:bg-[#F6D98B]/50 text-[#78350F] border border-[#F6EBD0] cursor-pointer"
+                                className="rounded-lg border border-[#AFCBDC] bg-[#EAF3F7] px-2 py-1 text-[10px] font-bold text-[#34596A] transition-colors hover:bg-[#D8E9F1] cursor-pointer"
                               >
-                                ⚡ In Prog
+                                ⚡ In Progress
                               </button>
                             )}
 
                             {col.id !== 'REVIEW' && (
                               <button
                                 onClick={() => moveTaskStatus(task._id, 'REVIEW')}
-                                className="px-1.5 py-0.5 rounded-lg text-[9px] font-bold bg-[#F3ECFE] hover:bg-[#E9DFFF] text-[#493A63] border border-[#C9B8E8] cursor-pointer"
+                                className="rounded-lg border border-[#DDB8C4] bg-[#FAEDF1] px-2 py-1 text-[10px] font-bold text-[#874B5C] transition-colors hover:bg-[#F4DDE5] cursor-pointer"
                               >
-                                👀 Review
+                                👀 In Review
                               </button>
                             )}
 
                             {col.id !== 'COMPLETED' && (
                               <button
                                 onClick={() => moveTaskStatus(task._id, 'COMPLETED')}
-                                className="px-1.5 py-0.5 rounded-lg text-[9px] font-bold bg-[#F2F7F3] hover:bg-[#BFD8C0]/60 text-emerald-800 border border-[#D9E8DC] cursor-pointer"
+                                className="rounded-lg border border-[#AFCDB5] bg-[#EAF4EC] px-2 py-1 text-[10px] font-bold text-[#376B58] transition-colors hover:bg-[#D8EBDD] cursor-pointer"
                               >
                                 Done ✓
                               </button>
@@ -834,7 +858,7 @@ export default function Kanban() {
                   >
                     <option value="TODO">📝 To Do</option>
                     <option value="IN_PROGRESS">⚡ In Progress</option>
-                    <option value="REVIEW">👀 Review</option>
+                    <option value="REVIEW">👀 In Review</option>
                     <option value="COMPLETED">✅ Completed</option>
                   </select>
                 </div>
@@ -1037,7 +1061,7 @@ export default function Kanban() {
                   >
                     <option value="TODO">📝 To Do</option>
                     <option value="IN_PROGRESS">⚡ In Progress</option>
-                    <option value="REVIEW">👀 Review</option>
+                    <option value="REVIEW">👀 In Review</option>
                     <option value="COMPLETED">✅ Completed</option>
                   </select>
                 </div>

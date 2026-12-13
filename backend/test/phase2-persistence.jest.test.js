@@ -3,12 +3,18 @@ import express from 'express'
 import mongoose from 'mongoose'
 import Membership from '../src/models/Membership.js'
 import Message from '../src/models/Message.js'
+import Notification from '../src/models/Notification.js'
 import StudyGroup from '../src/models/StudyGroup.js'
+import User from '../src/models/User.js'
 import { getActivities } from '../src/controllers/activityController.js'
 import { getGroupMembers } from '../src/controllers/groupController.js'
 import { getMessages } from '../src/controllers/messageController.js'
 import { getNotes } from '../src/controllers/noteController.js'
-import { getNotifications } from '../src/controllers/notificationController.js'
+import {
+  getNotifications,
+  markNotificationUnread,
+} from '../src/controllers/notificationController.js'
+import { updateProfile } from '../src/controllers/userController.js'
 import messageRoutes from '../src/routes/messageRoutes.js'
 import noteRoutes from '../src/routes/noteRoutes.js'
 import registerChatSocket from '../src/sockets/chatSocket.js'
@@ -53,7 +59,7 @@ describe('database-backed data endpoints', () => {
   it('reports unavailable data instead of returning demo chat messages', async () => {
     const response = createResponse()
 
-    await getMessages({ params: { groupId }, user: { userId } }, response)
+    await getMessages({ params: { groupId }, query: {}, user: { userId } }, response)
 
     expect(response.statusCode).toBe(503)
     expect(response.body.success).toBe(false)
@@ -217,6 +223,96 @@ describe('database-backed data endpoints', () => {
       StudyGroup.findById = originalGroupFindById
       Membership.findOne = originalMembershipFindOne
       Message.findOne = originalMessageFindOne
+    }
+  })
+
+  it('includes the persisted per-user bubble color in message sender data', async () => {
+    const originalReadyState = mongoose.connection.readyState
+    const originalMessageFind = Message.find
+    const originalGroupFindById = StudyGroup.findById
+    const populateCalls = []
+
+    mongoose.connection.readyState = 1
+    StudyGroup.findById = () => ({
+      select() {
+        return this
+      },
+      lean: async () => ({ name: 'Student Lounge' }),
+    })
+    Message.find = () => ({
+      populate(...args) {
+        populateCalls.push(args)
+        return this
+      },
+      sort: async () => [],
+    })
+
+    try {
+      const response = createResponse()
+      await getMessages({ params: { groupId }, query: {}, user: { userId } }, response)
+      expect(response.statusCode).toBe(200)
+      expect(populateCalls[0]).toEqual(['senderId', 'name profilePhoto messageBubbleColor'])
+    } finally {
+      mongoose.connection.readyState = originalReadyState
+      Message.find = originalMessageFind
+      StudyGroup.findById = originalGroupFindById
+    }
+  })
+
+  it('persists only supported per-user message bubble colors', async () => {
+    const originalFindByIdAndUpdate = User.findByIdAndUpdate
+    const updatedUser = { _id: userId, role: 'student', messageBubbleColor: '#E5F2E8' }
+    const lean = jest.fn().mockResolvedValue(updatedUser)
+    User.findByIdAndUpdate = jest.fn(() => ({ lean }))
+
+    try {
+      const response = createResponse()
+      await updateProfile(
+        { user: { userId }, body: { messageBubbleColor: '#E5F2E8' } },
+        response,
+      )
+      expect(response.statusCode).toBe(200)
+      expect(response.body.data.messageBubbleColor).toBe('#E5F2E8')
+      expect(User.findByIdAndUpdate).toHaveBeenCalledWith(
+        userId,
+        { $set: { messageBubbleColor: '#E5F2E8' } },
+        expect.objectContaining({ runValidators: true }),
+      )
+
+      const invalidResponse = createResponse()
+      await updateProfile(
+        { user: { userId }, body: { messageBubbleColor: '#FFFFFF' } },
+        invalidResponse,
+      )
+      expect(invalidResponse.statusCode).toBe(400)
+      expect(User.findByIdAndUpdate).toHaveBeenCalledTimes(1)
+    } finally {
+      User.findByIdAndUpdate = originalFindByIdAndUpdate
+    }
+  })
+
+  it('marks a notification unread only for its recipient', async () => {
+    const originalReadyState = mongoose.connection.readyState
+    const originalFindOneAndUpdate = Notification.findOneAndUpdate
+    const notificationId = new mongoose.Types.ObjectId().toString()
+    Notification.findOneAndUpdate = jest.fn().mockResolvedValue({ _id: notificationId, read: false })
+    mongoose.connection.readyState = 1
+
+    try {
+      const response = createResponse()
+      await markNotificationUnread(
+        { params: { id: notificationId }, user: { userId } },
+        response,
+      )
+      expect(response.statusCode).toBe(200)
+      expect(Notification.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: notificationId, recipient: userId },
+        { read: false },
+        { new: true },
+      )
+    } finally {
+      mongoose.connection.readyState = originalReadyState
+      Notification.findOneAndUpdate = originalFindOneAndUpdate
     }
   })
 })

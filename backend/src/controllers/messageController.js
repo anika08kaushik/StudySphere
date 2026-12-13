@@ -48,7 +48,7 @@ export const getMessages = async (request, response) => {
     }
 
     const messages = await Message.find(query)
-      .populate('senderId', 'name profilePhoto')
+      .populate('senderId', 'name profilePhoto messageBubbleColor')
       .populate('replyTo.messageId')
       .sort({ createdAt: 1 })
 
@@ -101,7 +101,7 @@ export const createMessage = async (request, response) => {
       attachments,
     })
 
-    const populatedMessage = await message.populate('senderId', 'name profilePhoto')
+    const populatedMessage = await message.populate('senderId', 'name profilePhoto messageBubbleColor')
 
     // Trigger mention notifications
     if (Array.isArray(mentions)) {
@@ -163,7 +163,7 @@ export const editMessage = async (request, response) => {
     message.editedAt = new Date()
     await message.save()
 
-    const populated = await message.populate('senderId', 'name profilePhoto')
+    const populated = await message.populate('senderId', 'name profilePhoto messageBubbleColor')
     response.status(200).json({ success: true, data: populated })
   } catch (error) {
     console.error('Edit message error:', error)

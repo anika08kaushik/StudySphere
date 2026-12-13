@@ -112,6 +112,9 @@ const fileSchema = new mongoose.Schema(
   }
 );
 
+fileSchema.index({ groupId: 1, createdAt: -1 });
+fileSchema.index({ groupId: 1, folderId: 1 });
+
 const File = mongoose.model("File", fileSchema);
 
 export default File;

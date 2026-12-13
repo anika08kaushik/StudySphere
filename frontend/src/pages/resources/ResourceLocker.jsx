@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import fileService from '../../services/fileService'
 import groupService from '../../services/groupService'
 import DocumentViewer from './DocumentViewer'
+import ResourceFolder from '../../components/ui/ResourceFolder'
 
 const FILE_ICONS = {
   pdf: { icon: '📄', bg: 'bg-rose-50', text: 'text-rose-600', border: 'border-rose-200' },
@@ -63,6 +64,7 @@ export default function ResourceLocker({ groupId }) {
 
   // Upload Form State
   const [selectedFile, setSelectedFile] = useState(null)
+  const [uploadFolderId, setUploadFolderId] = useState('')
   const activeGroupId = String(groupId || selectedGroupId || '').trim()
 
   useEffect(() => {
@@ -161,7 +163,7 @@ export default function ResourceLocker({ groupId }) {
     const formData = new FormData()
     formData.append('file', selectedFile)
     formData.append('groupId', String(activeGroupId).trim())
-    if (activeFolder) formData.append('folderId', activeFolder)
+    if (uploadFolderId) formData.append('folderId', uploadFolderId)
 
     try {
       setUploading(true)
@@ -169,9 +171,11 @@ export default function ResourceLocker({ groupId }) {
       setError('')
       const response = await fileService.uploadFile(formData, activeGroupId)
       setFileList((prev) => [response.data.data, ...prev])
+      setActiveFolder(uploadFolderId || null)
       setSearchResults(null)
       setSearch('')
       setSelectedFile(null)
+      setUploadFolderId('')
       setShowUploadModal(false)
     } catch (uploadError) {
       setUploadError(await describeRequestError('Upload request', uploadError))
@@ -269,7 +273,12 @@ export default function ResourceLocker({ groupId }) {
           )}
 
           <button
-            onClick={() => { setUploadError(''); setShowUploadModal(true) }}
+            onClick={() => {
+              setUploadError('')
+              setSelectedFile(null)
+              setUploadFolderId(activeFolder || '')
+              setShowUploadModal(true)
+            }}
             disabled={!activeGroupId}
             className="px-5 py-2.5 rounded-xl bg-[#9B7EDB] hover:bg-[#7A58C1] text-white font-bold text-sm shadow-xs transition-all flex items-center gap-2"
           >
@@ -287,7 +296,10 @@ export default function ResourceLocker({ groupId }) {
 
       {/* Folders & Search Row */}
       <div className="space-y-4">
-        <div className="flex items-center gap-3">
+        <div className="relative mx-auto w-full max-w-3xl">
+          <span aria-hidden="true" className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 text-lg text-[#776B88]">
+            🔍
+          </span>
           <input
             type="text"
             placeholder="Search study materials & files..."
@@ -300,32 +312,32 @@ export default function ResourceLocker({ groupId }) {
               }
             }}
             aria-label="Search study materials and files"
-            className="w-full max-w-md px-4 py-2.5 rounded-xl border border-[#E8E0F2] bg-white text-[#493A63] font-semibold text-sm focus:outline-none focus:border-[#9B7EDB] shadow-xs"
+            className="h-14 w-full rounded-lg border border-[#D8CBE8] bg-white py-3 pl-14 pr-5 text-base font-semibold text-[#493A63] shadow-[0_8px_24px_rgba(73,58,99,.08)] placeholder:text-[#9789B0] focus:border-[#9B7EDB] focus:outline-none focus:ring-2 focus:ring-[#9B7EDB]/20"
           />
         </div>
 
-        {/* Folder Chips */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {folders.map((f) => {
-            const isSelected = activeFolder === f._id
-            return (
-              <button
-                key={f._id}
-                onClick={() => setActiveFolder(isSelected ? null : f._id)}
-                className={`flex items-center gap-3 p-3.5 rounded-2xl border text-left transition-all ${
-                  isSelected
-                    ? 'bg-[#E9DFFF] border-[#9B7EDB] shadow-xs font-bold text-[#493A63]'
-                    : 'bg-white border-[#E8E0F2] hover:border-[#C9B8E8] text-[#776B88]'
-                }`}
-              >
-                <div className="w-9 h-9 rounded-xl bg-white border border-[#E8E0F2] flex items-center justify-center text-base shadow-xs">
-                  📁
-                </div>
-                <span className="text-xs font-bold truncate">{f.name}</span>
-              </button>
-            )
-          })}
-        </div>
+        {/* Resource Folders */}
+        {folders.length > 0 && (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {folders.map((folder, index) => {
+              const folderCount = fileList.filter((file) => {
+                const fileFolderId = typeof file.folderId === 'object' ? file.folderId?._id : file.folderId
+                return String(fileFolderId || '') === String(folder._id)
+              }).length
+              const isSelected = String(activeFolder || '') === String(folder._id)
+              return (
+                <ResourceFolder
+                  key={folder._id}
+                  folder={folder}
+                  count={folderCount}
+                  index={index}
+                  selected={isSelected}
+                  onClick={() => setActiveFolder(isSelected ? null : String(folder._id))}
+                />
+              )
+            })}
+          </div>
+        )}
       </div>
 
       {activeFolder && (
@@ -443,6 +455,23 @@ export default function ResourceLocker({ groupId }) {
               <p className="text-xs font-semibold text-[#776B88]">
                 Study group: <span className="text-[#493A63]">{availableGroups.find((group) => getGroupId(group) === activeGroupId)?.name || 'Current group'}</span>
               </p>
+
+              <div>
+                <label htmlFor="upload-folder" className="block text-xs font-bold text-[#776B88] uppercase mb-1">
+                  Resource folder
+                </label>
+                <select
+                  id="upload-folder"
+                  value={uploadFolderId}
+                  onChange={(event) => setUploadFolderId(event.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-[#493A63] font-semibold text-xs focus:outline-none focus:border-[#9B7EDB]"
+                >
+                  <option value="">No folder</option>
+                  {folders.map((folder) => (
+                    <option key={folder._id} value={folder._id}>{folder.name}</option>
+                  ))}
+                </select>
+              </div>
 
               {uploadError && <p role="alert" className="text-xs font-semibold text-rose-600">{uploadError}</p>}
 

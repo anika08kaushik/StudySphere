@@ -16,7 +16,7 @@ const pageTitles = {
   '/profile': '👤 My Room',
 }
 
-export default function Navbar() {
+export default function Navbar({ mobileMenuOpen, mobileMenuButtonRef, onMenuClick }) {
   const { user, logout } = useAuth()
   const { unreadCount } = useApp()
   const location = useLocation()
@@ -24,16 +24,31 @@ export default function Navbar() {
 
   return (
     <header className="relative flex items-center justify-between px-4 md:px-6 py-3.5 shrink-0 z-10 bg-white border-b border-[#E8E0F2]">
-      <div className="relative flex items-center justify-between w-full">
-        <motion.h1
-          key={title}
-          initial={{ opacity: 0, x: -10 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-          className="text-lg md:text-xl font-bold text-[#493A63]"
-        >
-          {title}
-        </motion.h1>
+      <div className="relative flex w-full items-center justify-between">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            ref={mobileMenuButtonRef}
+            type="button"
+            onClick={onMenuClick}
+            aria-label={mobileMenuOpen ? 'Navigation menu open' : 'Open navigation menu'}
+            aria-controls="mobile-sidebar-navigation"
+            aria-expanded={mobileMenuOpen}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#776B88] transition-colors hover:bg-[#F8F5FF] hover:text-[#493A63] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7A58C1] md:hidden"
+          >
+            <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path strokeLinecap="round" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+          <motion.h1
+            key={title}
+            initial={{ opacity: 0, x: -10 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+            className="truncate text-lg font-bold text-[#493A63] md:text-xl"
+          >
+            {title}
+          </motion.h1>
+        </div>
 
         <div className="flex items-center gap-3">
           <Link

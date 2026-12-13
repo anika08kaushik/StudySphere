@@ -13,7 +13,7 @@ import WalkController from '../avatars/WalkController'
 import CameraController from '../world/CameraController'
 import Decorations from './Decorations'
 import EnvironmentLighting from './EnvironmentLighting'
-import { DESK_LAYOUT } from './deskLayout'
+import { DESK_LAYOUT, getDeskSeatPosition, getDeskSeatRotation } from './deskLayout'
 import { ROOM } from './materials'
 
 // Phase 11: status -> cute display metadata for the room presence labels
@@ -80,18 +80,15 @@ export default function LibraryScene({
         const meta = statusMetaFor(currentOccupant?.status)
         const isOccupied = !!currentOccupant || isUserDesk
         const chairPulled = !isOccupied
-        const chairSign = desk.chairRot[1] === 0 ? 1 : -1
+        const seatPosition = getDeskSeatPosition(desk)
+        const chairRotation = getDeskSeatRotation(desk)
 
         return (
           <group key={desk.id}>
             <Desk position={desk.pos} rotation={desk.rot} isOccupied={isOccupied} />
             <Chair
-              position={[
-                desk.pos[0],
-                desk.pos[1],
-                desk.pos[2] + (desk.rot[1] === 0 ? 0.55 : 0) * chairSign,
-              ]}
-              rotation={desk.chairRot}
+              position={seatPosition}
+              rotation={chairRotation}
               pulledOut={chairPulled}
             />
             <Lamp
@@ -108,8 +105,8 @@ export default function LibraryScene({
               <group>
                 <StudyAvatar
                   avatarConfig={currentOccupant.avatarConfig || currentOccupant}
-                  position={[desk.pos[0], desk.pos[1] + 0.05, desk.pos[2] + (desk.rot[1] === 0 ? 0.35 : 0) * chairSign]}
-                  rotation={[0, desk.rot[1] + Math.PI, 0]}
+                  position={[seatPosition[0], desk.pos[1], seatPosition[2]]}
+                  rotation={chairRotation}
                   isSeated={true}
                 />
                 {/* Phase 11: cute, clearly visible name + status label */}

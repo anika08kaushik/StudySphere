@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../hooks/useAuth'
 import notificationService from '../../services/notificationService'
 import { onNewNotification, offNewNotification } from '../../services/socket'
+import getNotificationDestination from '../../components/notifications/notificationDestination'
 
 export default function Notifications() {
   const { setUnreadCount } = useApp()
@@ -13,6 +14,8 @@ export default function Notifications() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [actionError, setActionError] = useState('')
+  const [pendingReadUpdates, setPendingReadUpdates] = useState([])
+  const pendingReadUpdatesRef = useRef(new Set())
 
   const currentUserId = user?.id || user?._id || null
 
@@ -64,14 +67,11 @@ export default function Notifications() {
       const isTargeted =
         currentUserId && String(newNotif.recipient) === String(currentUserId)
       if (isTargeted) {
-        setNotifs((prev) => {
-          if (prev.some((item) => String(item._id) === String(newNotif._id))) {
-            return prev
-          }
-          const updated = [newNotif, ...prev]
-          setUnreadCount(updated.filter((n) => !n.read).length)
-          return updated
-        })
+        setNotifs((prev) =>
+          prev.some((item) => String(item._id) === String(newNotif._id))
+            ? prev
+            : [newNotif, ...prev],
+        )
       }
     }
 
@@ -104,19 +104,34 @@ export default function Notifications() {
     }
   }
 
-  const markSingleRead = async (id) => {
+  const setNotificationReadStatus = async (id, read) => {
+    const notificationId = String(id)
+    if (pendingReadUpdatesRef.current.has(notificationId)) return
+    pendingReadUpdatesRef.current.add(notificationId)
+    setPendingReadUpdates((current) => [...current, notificationId])
     setActionError('')
     try {
-      await notificationService.markAsRead(id)
-      setNotifs((prev) => {
-        const next = prev.map((n) => (n._id === id ? { ...n, read: true } : n))
-        setUnreadCount(next.filter((n) => !n.read).length)
-        return next
-      })
+      if (read) await notificationService.markAsRead(id)
+      else await notificationService.markAsUnread(id)
+      const next = notifs.map((notification) =>
+        String(notification._id) === notificationId ? { ...notification, read } : notification,
+      )
+      setNotifs(next)
+      setUnreadCount(next.filter((notification) => !notification.read).length)
     } catch (err) {
-      setActionError(err.response?.data?.message || err.message || 'Unable to mark notification as read.')
+      setActionError(
+        err.response?.data?.message ||
+          err.message ||
+          `Unable to mark notification as ${read ? 'read' : 'unread'}.`,
+      )
+    } finally {
+      pendingReadUpdatesRef.current.delete(notificationId)
+      setPendingReadUpdates((current) => current.filter((pendingId) => pendingId !== notificationId))
     }
   }
+
+  const markSingleRead = (id) => setNotificationReadStatus(id, true)
+  const markSingleUnread = (id) => setNotificationReadStatus(id, false)
 
   const getNotificationIcon = (type) => {
     switch (type) {
@@ -218,8 +233,7 @@ export default function Notifications() {
           filtered.map((n) => (
             <div
               key={n._id}
-              onClick={() => markSingleRead(n._id)}
-              className={`p-4 rounded-2xl border transition-all flex items-start gap-4 cursor-pointer ${
+              className={`p-4 rounded-2xl border transition-all flex items-start gap-4 ${
                 !n.read
                   ? 'bg-[#F3ECFE] border-[#C9B8E8] shadow-xs'
                   : 'bg-white border-[#E8E0F2] hover:border-[#C9B8E8]'
@@ -245,11 +259,10 @@ export default function Notifications() {
                   {n.message}
                 </p>
 
-                {n.groupId && (
+                {getNotificationDestination(n) && (
                   <div className="mt-2 flex items-center gap-2">
                     <Link
-                      to={n.type === 'mention' ? '/chat' : `/groups/${n.groupId}`}
-                      onClick={(e) => e.stopPropagation()}
+                      to={getNotificationDestination(n)}
                       className="text-[11px] font-bold text-[#9B7EDB] hover:underline flex items-center gap-1"
                     >
                       <span>View in {n.type === 'mention' ? 'Chat' : 'Workspace'}</span>
@@ -259,9 +272,20 @@ export default function Notifications() {
                 )}
               </div>
 
-              {!n.read && (
-                <span className="w-2.5 h-2.5 rounded-full bg-[#9B7EDB] shrink-0 mt-2" title="Unread" />
-              )}
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                {!n.read && (
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#9B7EDB]" title="Unread" />
+                )}
+                <button
+                  type="button"
+                  onClick={() => (n.read ? markSingleUnread(n._id) : markSingleRead(n._id))}
+                  disabled={pendingReadUpdates.includes(String(n._id))}
+                  aria-label={`Mark notification as ${n.read ? 'unread' : 'read'}`}
+                  className="rounded-lg px-2 py-1 text-[10px] font-bold text-[#6B4E9B] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#7A58C1] disabled:cursor-wait disabled:opacity-60"
+                >
+                  Mark as {n.read ? 'unread' : 'read'}
+                </button>
+              </div>
             </div>
           ))
         )}

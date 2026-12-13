@@ -13,11 +13,17 @@ import {
   updatePermissions,
   updateFileVersion,
   summarizeFile,
+  getSummarizeProgress,
+  getSummaryStatus,
 } from "../controllers/fileController.js";
 import searchService from "../services/searchService.js";
 import upload from "../middleware/uploadMiddleware.js";
 import authenticate from "../middleware/authMiddleware.js";
 import authorizeGroup from "../middleware/authzMiddleware.js";
+import {
+  uploadRateLimiter,
+  summarizeRateLimiter,
+} from "../middleware/rateLimitMiddleware.js";
 
 const router = express.Router();
 
@@ -26,6 +32,7 @@ router.post(
   "/upload",
   authenticate,
   authorizeGroup,
+  uploadRateLimiter,
   upload.single("file"),
   uploadFile
 );
@@ -127,10 +134,25 @@ router.post(
 );
 
 // AI summarization
+router.get(
+  "/:id/summarize/status",
+  authenticate,
+  authorizeGroup,
+  getSummaryStatus,
+);
+
+router.get(
+  "/:id/summarize/progress",
+  authenticate,
+  authorizeGroup,
+  getSummarizeProgress,
+);
+
 router.post(
   "/:id/summarize",
   authenticate,
   authorizeGroup,
+  summarizeRateLimiter,
   summarizeFile,
 );
 

@@ -18,8 +18,38 @@ import {
 } from "../services/documentExtractionService.js";
 import {
   AISummaryError,
-  summarizeDocumentText,
+  generateAiProseSummary,
 } from "../services/aiSummaryService.js";
+import {
+  buildExtractiveSummary,
+  EXTRACTIVE_SCHEMA_VERSION,
+  toStudySummary,
+} from "../services/extractiveSummaryService.js";
+import {
+  acquireSummaryJob,
+  finishSummaryJob,
+  getJobSourceText,
+  getSummaryJob,
+  setJobSourceText,
+  updateSummaryJobProgress,
+} from "../services/summaryJobService.js";
+import {
+  getSummaryProgress,
+  setSummaryProgress,
+} from "../services/summaryProgressService.js";
+import FileChunkSummary from "../models/FileChunkSummary.js";
+import { createChunkSummaryCache } from "../services/summaryChunkCacheService.js";
+
+const invalidateCachedSummaries = async (fileId, currentVersion) => {
+  try {
+    await FileChunkSummary.deleteMany({
+      fileId,
+      documentVersion: { $lt: currentVersion },
+    });
+  } catch {
+    // Cache cleanup failure must never fail document updates.
+  }
+};
 
 const getAuthorizedGroupId = (request) => request.authorizedGroupId;
 const MAX_EDITABLE_DOCUMENT_SIZE = 1024 * 1024;
@@ -131,20 +161,41 @@ export const uploadFile = async (request, response) => {
       });
     }
 
-    validateFile(request.file);
+    try {
+      validateFile(request.file);
+    } catch (validationError) {
+      return response.status(400).json({
+        success: false,
+        message: validationError.message || "File type not supported",
+      });
+    }
     const storageKey = generateStorageKey(groupId, request.file.originalname);
     await storageService.uploadFile(request.file, storageKey);
 
-    const file = await File.create({
-      name: request.file.originalname,
-      originalName: request.file.originalname,
-      mimeType: request.file.mimetype,
-      size: request.file.size,
-      storageKey,
-      groupId,
-      folderId: folderId || null,
-      uploadedBy: request.user.userId || request.user.id,
-    });
+    let file;
+    try {
+      file = await File.create({
+        name: request.file.originalname,
+        originalName: request.file.originalname,
+        mimeType: request.file.mimetype,
+        size: request.file.size,
+        storageKey,
+        groupId,
+        folderId: folderId || null,
+        uploadedBy: request.user.userId || request.user.id,
+      });
+    } catch (dbError) {
+      // The S3 object exists but has no DB record — remove it so storage does
+      // not accumulate orphaned uploads.
+      try {
+        await storageService.deleteFile(storageKey);
+      } catch (cleanupError) {
+        console.warn(
+          `[files] orphaned S3 object after failed upload storageKey=${storageKey}: ${cleanupError.message}`,
+        );
+      }
+      throw dbError;
+    }
 
     await recordAudit(
       request,
@@ -172,7 +223,7 @@ export const uploadFile = async (request, response) => {
     console.error("Upload file error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to upload file",
+      message: "Failed to upload file",
     });
   }
 };
@@ -252,7 +303,7 @@ export const getFileById = async (request, response) => {
     console.error("Get file error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to retrieve file",
+      message: "Failed to retrieve file",
     });
   }
 };
@@ -345,7 +396,7 @@ const getCollaborativeDocumentOperation = async (request, response) => {
     console.error("Get collaborative document error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to retrieve editable document",
+      message: "Failed to retrieve editable document",
     });
   }
 };
@@ -445,6 +496,7 @@ const updateCollaborativeDocumentOperation = async (request, response) => {
         comment: "Initialized collaborative rich-text editing",
       });
       await file.save();
+      await invalidateCachedSummaries(file._id, file.version);
 
       return response.status(200).json({
         success: true,
@@ -517,6 +569,7 @@ const updateCollaborativeDocumentOperation = async (request, response) => {
     file.yjsState = merged.state;
     await file.save();
     if (contentChanged) {
+      await invalidateCachedSummaries(file._id, file.version);
       await recordAudit(
         request,
         "file_update",
@@ -540,7 +593,7 @@ const updateCollaborativeDocumentOperation = async (request, response) => {
     console.error("Update collaborative document error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to save collaborative document",
+      message: "Failed to save collaborative document",
     });
   }
 };
@@ -566,8 +619,19 @@ export const deleteFile = async (request, response) => {
       });
     }
 
-    if (file.storageKey) await storageService.deleteFile(file.storageKey);
+    // Delete the DB record first: a failed S3 delete leaves a harmless orphaned
+    // object (cleanable via lifecycle rules), while deleting S3 first would
+    // leave a DB row pointing at a permanently missing object.
     await File.findByIdAndDelete(file._id);
+    if (file.storageKey) {
+      try {
+        await storageService.deleteFile(file.storageKey);
+      } catch (storageError) {
+        console.warn(
+          `[files] S3 delete failed after DB delete fileId=${file._id} storageKey=${file.storageKey}: ${storageError.message}`,
+        );
+      }
+    }
     await recordAudit(
       request,
       "file_delete",
@@ -589,7 +653,7 @@ export const deleteFile = async (request, response) => {
     console.error("Delete file error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to delete file",
+      message: "Failed to delete file",
     });
   }
 };
@@ -640,7 +704,7 @@ export const createFolder = async (request, response) => {
     console.error("Create folder error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to create folder",
+      message: "Failed to create folder",
     });
   }
 };
@@ -675,6 +739,28 @@ export const deleteFolder = async (request, response) => {
       });
     }
 
+    // Same ownership rules as file deletion: creator or group leader/admin.
+    const isFolderOwner = String(folder.createdBy) === String(request.user.userId || request.user.id);
+    const isGroupLeader = ["leader", "admin"].includes(request.authorizedMembership?.role);
+    if (!isFolderOwner && !isGroupLeader) {
+      return response.status(403).json({
+        success: false,
+        message: "You do not have permission to delete this folder",
+      });
+    }
+
+    // Refuse to orphan nested subfolders — the client must delete children first.
+    const hasChildFolders = await Folder.exists({
+      parentFolderId: folder._id,
+      groupId: folder.groupId,
+    });
+    if (hasChildFolders) {
+      return response.status(409).json({
+        success: false,
+        message: "Folder contains subfolders. Delete them first.",
+      });
+    }
+
     await File.updateMany(
       { folderId: folder._id, groupId: folder.groupId },
       { $set: { folderId: null } },
@@ -701,7 +787,7 @@ export const deleteFolder = async (request, response) => {
     console.error("Delete folder error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to delete folder",
+      message: "Failed to delete folder",
     });
   }
 };
@@ -762,7 +848,7 @@ export const shareFile = async (request, response) => {
     console.error("Share file error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to share file",
+      message: "Failed to share file",
     });
   }
 };
@@ -808,6 +894,7 @@ export const updatePermissions = async (request, response) => {
 
     file.permissions = [...new Set(allowedActions)];
     await file.save();
+    await invalidateCachedSummaries(file._id, file.version);
     await recordAudit(
       request,
       "file_permission_update",
@@ -833,7 +920,7 @@ export const updatePermissions = async (request, response) => {
     console.error("Update permissions error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to update permissions",
+      message: "Failed to update permissions",
     });
   }
 };
@@ -866,6 +953,7 @@ export const updateFileVersion = async (request, response) => {
       comment: request.body?.comment || "File updated",
     });
     await file.save();
+    await invalidateCachedSummaries(file._id, file.version);
     await recordAudit(
       request,
       "file_version_update",
@@ -891,12 +979,14 @@ export const updateFileVersion = async (request, response) => {
     console.error("Update file version error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to update file version",
+      message: "Failed to update file version",
     });
   }
 };
 
-export const summarizeFile = async (request, response) => {
+const getRequestUserId = (request) => request.user.userId || request.user.id;
+
+export const getSummarizeProgress = async (request, response) => {
   try {
     const file = await findAuthorizedFile(request);
     if (!file) {
@@ -912,13 +1002,238 @@ export const summarizeFile = async (request, response) => {
       });
     }
 
+    const progress = getSummaryProgress(getRequestUserId(request), file._id);
+    return response.status(200).json({
+      success: true,
+      data: progress || { stage: "idle" },
+    });
+  } catch (error) {
+    console.error("Get summarize progress error:", error);
+    return response.status(500).json({
+      success: false,
+      message: "Failed to retrieve summary progress",
+    });
+  }
+};
+
+export const getSummaryStatus = async (request, response) => {
+  try {
+    const file = await findAuthorizedFile(request);
+    if (!file) {
+      return response.status(404).json({
+        success: false,
+        message: "File not found in the authorized group",
+      });
+    }
+    if (!canPerformFileAction(request, file, "view")) {
+      return response.status(403).json({
+        success: false,
+        message: "You do not have permission to view this resource",
+      });
+    }
+
+    const currentVersion = file.version || 1;
+    const job = getSummaryJob(file._id, currentVersion);
+
+    if (job?.status === "running") {
+      return response.status(200).json({
+        success: true,
+        data: {
+          status: "running",
+          progress: job.progress || { stage: "processing-section" },
+        },
+      });
+    }
+    if (job?.status === "failed") {
+      return response.status(200).json({
+        success: true,
+        data: {
+          status: "failed",
+          error: job.error || "Summary generation failed",
+          progress: job.progress || null,
+        },
+      });
+    }
+    if (
+      job?.status === "completed" ||
+      (file.aiSummary && file.aiSummaryVersion === currentVersion)
+    ) {
+      return response.status(200).json({
+        success: true,
+        data: { status: "completed" },
+      });
+    }
+    return response.status(200).json({
+      success: true,
+      data: { status: "idle" },
+    });
+  } catch (error) {
+    console.error("Get summary status error:", error);
+    return response.status(500).json({
+      success: false,
+      message: "Failed to retrieve summary status",
+    });
+  }
+};
+
+// Stage B runs detached from the HTTP request: the extractive summary has
+// already been persisted and returned, so AI-summary failure can never lose
+// or block the initial summary. The job lock acquired by summarizeFile stays
+// held until this task finishes it.
+const runAiSummaryJob = async ({ file, version, extractiveSummary }) => {
+  const fileId = file._id;
+  try {
+    updateSummaryJobProgress(fileId, version, {
+      stage: "summarizing",
+      message: "Generating AI summary…",
+    });
+
+    // Reuse the extracted text cached by the initial request so a retry never
+    // repeats extraction; re-extract only as a fallback (e.g. after restart).
+    let sourceText = getJobSourceText(fileId, version);
+    if (!sourceText) {
+      const extracted = await extractTextFromStoredFile(file);
+      sourceText = extracted.text;
+      setJobSourceText(fileId, version, sourceText);
+    }
+
+    const result = await generateAiProseSummary({
+      text: sourceText,
+      fileName: file.originalName || file.name,
+      onProgress: (event) => updateSummaryJobProgress(fileId, version, event),
+      cacheScope: { fileId, documentVersion: version },
+      chunkCache: createChunkSummaryCache({
+        fileId,
+        groupId: file.groupId,
+        documentVersion: version,
+      }),
+    });
+
+    const finalSummary = toStudySummary(
+      {
+        documentOverview: result.prose,
+        mainTopics: extractiveSummary?.mainTopics || [],
+      },
+      {
+        stage: "ai-summary",
+        provider: result.provider,
+        model: result.model,
+        format: extractiveSummary?.meta?.format || "txt",
+        fileName: file.originalName || file.name,
+        characterCount: extractiveSummary?.meta?.characterCount ?? null,
+        extractiveSchema: EXTRACTIVE_SCHEMA_VERSION,
+        aiSummaryWords: result.wordCount,
+        aiSummaryChunks: result.chunksProcessed,
+        aiSummaryChunksCached: result.cachedChunks || 0,
+        chunksProcessed: result.chunksProcessed,
+        chunksCached: result.cachedChunks || 0,
+        modelCalls: result.modelCalls,
+        wordCount: extractiveSummary?.meta?.wordCount ?? null,
+        pageCount: extractiveSummary?.meta?.pageCount ?? null,
+        generatedAt: new Date().toISOString(),
+        timings: result.timings || [],
+      },
+    );
+    finalSummary.meta.version = version;
+
+    // Only overwrite the summary if this file version is still current; a newer
+    // upload or regeneration must not be clobbered by a stale AI summary.
+    const fresh = await File.findById(fileId);
+    if (
+      fresh &&
+      (fresh.version || 1) === version &&
+      fresh.aiSummaryVersion === version
+    ) {
+      fresh.aiSummary = finalSummary;
+      fresh.aiSummaryGeneratedAt = new Date();
+      await fresh.save();
+    }
+
+    updateSummaryJobProgress(fileId, version, {
+      stage: "done",
+      message: "AI summary ready.",
+    });
+    finishSummaryJob(fileId, version, { status: "completed" });
+  } catch (error) {
+    console.warn(
+      `[ai-summary] AI summary job failed fileId=${fileId} version=${version} code=${error?.code || "unknown"} message=${error?.message}`,
+    );
+    updateSummaryJobProgress(fileId, version, {
+      stage: "error",
+      message: error?.message || "AI summary failed",
+    });
+    finishSummaryJob(fileId, version, {
+      status: "failed",
+      error: error?.message || "AI summary failed",
+    });
+  }
+};
+
+// Cached extractive summaries get their AI summary (re)started here so a
+// retry after a failed or interrupted job never repeats extraction.
+const ensureAiEnhancement = (file, version) => {
+  const cached = file.aiSummary;
+  if (!cached || cached?.meta?.stage !== "extractive") return;
+  const { acquired } = acquireSummaryJob(file._id, version);
+  if (!acquired) return; // AI summary already running
+  runAiSummaryJob({
+    file,
+    version,
+    extractiveSummary: cached,
+  }).catch((error) => {
+    console.warn("[ai-summary] AI summary job crashed:", error?.message);
+  });
+};
+
+export const summarizeFile = async (request, response) => {
+  const userId = getRequestUserId(request);
+  let file = null;
+  let summaryJobAcquired = false;
+  let jobVersion = null;
+  const setProgress = (event) => {
+    if (!file) return;
+    try {
+      setSummaryProgress(userId, file._id, event);
+    } catch {
+      // Progress reporting must never break summarization.
+    }
+    try {
+      updateSummaryJobProgress(file._id, file.version || 1, event);
+    } catch {
+      // Job progress reporting must never break summarization.
+    }
+  };
+
+  try {
+    file = await findAuthorizedFile(request);
+    if (!file) {
+      return response.status(404).json({
+        success: false,
+        message: "File not found in the authorized group",
+      });
+    }
+    if (!canPerformFileAction(request, file, "view")) {
+      return response.status(403).json({
+        success: false,
+        message: "You do not have permission to summarize this resource",
+      });
+    }
+
     const currentVersion = file.version || 1;
     const forceRegenerate = Boolean(request.body?.forceRegenerate);
-    if (
-      !forceRegenerate &&
+    console.info(
+      `[ai-summary] endpoint=POST /api/files/:id/summarize fileId=${file._id} version=${currentVersion} forceRegenerate=${forceRegenerate}`,
+    );
+    // Only reuse a cached summary built by the current extractive pipeline;
+    // older cached summaries (pre-two-stage or older schema) are rebuilt —
+    // extraction + extractive analysis is fast and needs no AI call.
+    const cachedSummaryUsable =
       file.aiSummary &&
-      file.aiSummaryVersion === currentVersion
-    ) {
+      file.aiSummaryVersion === currentVersion &&
+      file.aiSummary?.meta?.extractiveSchema === EXTRACTIVE_SCHEMA_VERSION;
+    if (!forceRegenerate && cachedSummaryUsable) {
+      ensureAiEnhancement(file, currentVersion);
+      setProgress({ stage: "done", message: "Summary ready.", cached: true });
       return response.status(200).json({
         success: true,
         message: "Summary retrieved from cache",
@@ -930,20 +1245,55 @@ export const summarizeFile = async (request, response) => {
       });
     }
 
+    const { acquired, job: activeJob } = acquireSummaryJob(
+      file._id,
+      currentVersion,
+    );
+    if (!acquired) {
+      console.info(
+        `[ai-summary] duplicate request suppressed fileId=${file._id} version=${currentVersion}`,
+      );
+      return response.status(202).json({
+        success: true,
+        code: "SUMMARY_IN_PROGRESS",
+        message:
+          "A summary is already being generated for this file version.",
+        data: {
+          status: "running",
+          progress: activeJob?.progress || { stage: "processing-section" },
+        },
+      });
+    }
+    summaryJobAcquired = true;
+    jobVersion = currentVersion;
+
+    setProgress({ stage: "extracting", message: "Extracting document text…" });
+    const extractionStartedAt = Date.now();
     const extracted = await extractTextFromStoredFile(file);
-    const generatedSummary = await summarizeDocumentText({
+    const extractionMs = Date.now() - extractionStartedAt;
+    // Keep the extracted text so the background AI job (and any retry) never
+    // has to extract again for this file version.
+    setJobSourceText(file._id, currentVersion, extracted.text);
+
+    setProgress({ stage: "analyzing", message: "Building fast extractive summary…" });
+    const extractiveStartedAt = Date.now();
+    const summaryData = buildExtractiveSummary({
       text: extracted.text,
       fileName: file.originalName || file.name,
       format: extracted.format,
+      pageCount: extracted.pageCount,
     });
-
-    const summaryData = {
-      ...generatedSummary,
-      meta: {
-        ...generatedSummary.meta,
-        wordCount: extracted.wordCount,
-        pageCount: extracted.pageCount,
-        version: currentVersion,
+    const extractiveMs = Date.now() - extractiveStartedAt;
+    summaryData.meta = {
+      ...summaryData.meta,
+      wordCount: extracted.wordCount,
+      pageCount: extracted.pageCount,
+      version: currentVersion,
+      timings: {
+        ...(summaryData.meta?.timings || {}),
+        extractionMs,
+        extractiveMs,
+        totalInitialMs: extractionMs + extractiveMs,
       },
     };
 
@@ -953,6 +1303,10 @@ export const summarizeFile = async (request, response) => {
     if (typeof file.save === "function") {
       await file.save();
     }
+
+    setProgress({ stage: "done", message: "Summary ready." });
+    // The job intentionally stays "running": the background enhancement task
+    // owns the lock until it calls finishSummaryJob.
 
     await recordAudit(
       request,
@@ -965,7 +1319,7 @@ export const summarizeFile = async (request, response) => {
       console.warn("Audit log skipped for summarizeFile:", auditError.message);
     });
 
-    return response.status(200).json({
+    response.status(200).json({
       success: true,
       message: "Summary generated successfully",
       data: {
@@ -974,18 +1328,44 @@ export const summarizeFile = async (request, response) => {
         version: currentVersion,
       },
     });
+
+    runAiSummaryJob({
+      file,
+      version: currentVersion,
+      extractiveSummary: summaryData,
+    }).catch((enhancementError) => {
+      console.warn(
+        "[ai-summary] AI summary job crashed:",
+        enhancementError?.message,
+      );
+    });
+    return response;
   } catch (error) {
+    setProgress({
+      stage: "error",
+      message: error?.message || "Failed to generate document summary",
+    });
+    if (summaryJobAcquired && file && jobVersion) {
+      finishSummaryJob(file._id, jobVersion, {
+        status: "failed",
+        error: error?.message || "Failed to generate document summary",
+      });
+    }
     if (error instanceof DocumentExtractionError || error instanceof AISummaryError) {
+      console.warn(
+        `[ai-summary] request failed code=${error.code} status=${error.statusCode} message=${error.message}`,
+      );
       return response.status(error.statusCode).json({
         success: false,
         code: error.code,
         message: error.message,
+        ...(error.details ? { details: error.details } : {}),
       });
     }
     console.error("Summarize file error:", error);
     return response.status(500).json({
       success: false,
-      message: error.message || "Failed to generate document summary",
+      message: "Failed to generate document summary",
     });
   }
 };

@@ -31,6 +31,8 @@ const folderSchema = new mongoose.Schema(
   }
 );
 
+folderSchema.index({ groupId: 1 });
+
 const Folder = mongoose.model("Folder", folderSchema);
 
 export default Folder;
