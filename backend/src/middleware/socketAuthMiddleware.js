@@ -5,42 +5,31 @@ import User from '../models/User.js'
 const socketAuthMiddleware = async (socket, next) => {
   try {
     const token = socket.handshake.auth?.token
+    if (!token) {
+      return next(new Error('Authentication required'))
+    }
 
-    if (token) {
-      try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET)
+    const decoded = jwt.verify(token, process.env.JWT_SECRET)
+    if (!mongoose.isValidObjectId(decoded.userId)) {
+      return next(new Error('Invalid or expired token'))
+    }
 
-        let dbUser = null
-        if (mongoose.connection.readyState === 1 && mongoose.isValidObjectId(decoded.userId)) {
-          dbUser = await User.findById(decoded.userId).select('name profilePhoto').lean()
-        }
-
-        socket.user = {
-          userId: String(dbUser?._id || decoded.userId),
-          name: dbUser?.name || socket.handshake.auth?.userName || decoded.name || 'Student',
-          profilePhoto: dbUser?.profilePhoto || socket.handshake.auth?.profilePhoto || null,
-        }
-        return next()
-      } catch (jwtError) {
-        if (process.env.NODE_ENV === 'production') {
-          return next(new Error('Invalid or expired token'))
-        }
+    let dbUser = null
+    if (mongoose.connection.readyState === 1) {
+      dbUser = await User.findById(decoded.userId).select('name profilePhoto').lean()
+      if (!dbUser) {
+        return next(new Error('Invalid or expired token'))
       }
     }
 
-    // In local development mode, allow connecting with mock/demo identity
-    if (process.env.NODE_ENV !== 'production') {
-      socket.user = {
-        userId: socket.handshake.auth?.userId || 'u1',
-        name: socket.handshake.auth?.userName || 'Demo Student',
-        profilePhoto: socket.handshake.auth?.profilePhoto || null,
-      }
-      return next()
+    socket.user = {
+      userId: String(dbUser?._id || decoded.userId),
+      name: dbUser?.name || decoded.name || 'Student',
+      profilePhoto: dbUser?.profilePhoto || null,
     }
-
-    return next(new Error('Authentication required'))
+    return next()
   } catch (error) {
-    next(new Error('Authentication error'))
+    next(new Error('Invalid or expired token'))
   }
 }
 

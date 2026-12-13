@@ -43,4 +43,11 @@ describe('test database URI safety', () => {
     expect(first.pathname).not.toBe('/studysphere_test')
     expect(first.pathname).not.toBe(second.pathname)
   })
+
+  it('keeps generated database names within MongoDB limits for long suite names', () => {
+    process.env.TEST_MONGO_URI = 'mongodb://127.0.0.1:27017/studysphere_test'
+    const databaseName = decodeURIComponent(new URL(createTestMongoUri('a'.repeat(100))).pathname.slice(1))
+
+    expect(databaseName.length).toBeLessThanOrEqual(63)
+  })
 })

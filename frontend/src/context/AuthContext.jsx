@@ -23,7 +23,6 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     const activeToken = getStoredToken()
     if (activeToken) {
-      setToken(activeToken)
       if (!sessionStorage.getItem('studysphere_token')) {
         sessionStorage.setItem('studysphere_token', activeToken)
       }
@@ -77,6 +76,13 @@ export function AuthProvider({ children }) {
     localStorage.removeItem('studysphere_user')
   }
 
+  const updateUser = (updates) => {
+    const updatedUser = { ...(user || {}), ...updates }
+    setUser(updatedUser)
+    sessionStorage.setItem('studysphere_user', JSON.stringify(updatedUser))
+    localStorage.setItem('studysphere_user', JSON.stringify(updatedUser))
+  }
+
   return (
     <AuthContext.Provider
       value={{
@@ -84,6 +90,7 @@ export function AuthProvider({ children }) {
         token,
         login,
         logout,
+        updateUser,
         isAuthenticated: Boolean(user),
         loading,
       }}

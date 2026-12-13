@@ -32,7 +32,7 @@ const findNodeTestFiles = async (directory) => {
 const testFiles = await findNodeTestFiles(testDirectory)
 const result = spawnSync(
   process.execPath,
-  ['--test', ...process.argv.slice(2), ...testFiles],
+  ['--test', '--test-concurrency=1', ...process.argv.slice(2), ...testFiles],
   { cwd: backendDirectory, env: process.env, stdio: 'inherit' },
 )
 

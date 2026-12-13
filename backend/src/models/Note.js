@@ -65,7 +65,7 @@ const noteVersionSchema = new mongoose.Schema(
     },
     content: {
       type: String,
-      required: true,
+      default: '',
     },
     yjsState: {
       type: Buffer,

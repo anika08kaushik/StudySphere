@@ -8,8 +8,6 @@ export default function StudyAvatar({
   rotation = [0, 0, 0],
   isSeated = false,
   isWalking = false,
-  isCurrentUser = false,
-  walkCycle = 0,
 }) {
   const groupRef = useRef()
   const leftLegRef = useRef()

@@ -1,6 +1,7 @@
 import User from '../models/User.js'
 
-const profileFields = 'name email role department semester skills bio profilePhoto'
+const profileFields = 'name email role department semester skills bio profilePhoto messageBubbleColor'
+const MESSAGE_BUBBLE_COLORS = new Set(['#EDE5FA', '#E5F2E8', '#E5EFF9', '#F9E7EF', '#FBF0D9'])
 
 export const getProfile = async (request, response) => {
   try {
@@ -39,6 +40,7 @@ export const updateProfile = async (request, response) => {
       skills,
       bio,
       profilePhoto,
+      messageBubbleColor,
     } = request.body
 
     const updates = {}
@@ -47,6 +49,15 @@ export const updateProfile = async (request, response) => {
     if (skills !== undefined) updates.skills = skills
     if (bio !== undefined) updates.bio = bio
     if (profilePhoto !== undefined) updates.profilePhoto = profilePhoto
+    if (messageBubbleColor !== undefined) {
+      if (!MESSAGE_BUBBLE_COLORS.has(messageBubbleColor)) {
+        return response.status(400).json({
+          success: false,
+          message: 'Invalid message bubble color',
+        })
+      }
+      updates.messageBubbleColor = messageBubbleColor
+    }
 
     if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
       return response.status(400).json({

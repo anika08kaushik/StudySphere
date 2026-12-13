@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import socket, {
   connectSocket,
-  disconnectSocket,
   joinGroup,
   leaveGroup,
   sendMessage,
@@ -40,7 +39,6 @@ const Chat = () => {
     return () => {
       socket.off('message:new', handleNewMessage)
       leaveGroup(groupId)
-      disconnectSocket()
     }
   }, [groupId])
 

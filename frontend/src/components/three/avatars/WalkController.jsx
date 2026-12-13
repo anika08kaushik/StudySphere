@@ -2,6 +2,7 @@ import { useRef, useState, useEffect } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import StudyAvatar from './StudyAvatar'
+import { getDeskSeatPosition, getDeskSeatRotation } from '../library/deskLayout'
 
 export default function WalkController({
   avatarConfig,
@@ -26,19 +27,22 @@ export default function WalkController({
     }
 
     hasScheduledArrivalRef.current = false
-    const deskPos = targetDesk.pos
+    const [seatX, seatY, seatZ] = getDeskSeatPosition(targetDesk)
+    const seatYaw = getDeskSeatRotation(targetDesk)[1]
+    const outwardX = Math.sin(targetDesk.rot[1])
+    const outwardZ = Math.cos(targetDesk.rot[1])
     if (isSeatedInitial) {
-      positionRef.current.set(deskPos[0], 0, deskPos[2] + 0.45)
-      rotationRef.current = targetDesk.rot[1] + Math.PI
+      positionRef.current.set(seatX, seatY, seatZ)
+      rotationRef.current = seatYaw
       return
     }
 
     // Calculate path waypoints: Start -> Walk down aisle -> Walk to desk front -> Sit in chair
     waypointsRef.current = [
       new THREE.Vector3(0, 0, 5),
-      new THREE.Vector3(deskPos[0], 0, 5),
-      new THREE.Vector3(deskPos[0], 0, deskPos[2] + 1.0),
-      new THREE.Vector3(deskPos[0], 0, deskPos[2] + 0.45),
+      new THREE.Vector3(seatX, 0, 5),
+      new THREE.Vector3(seatX + outwardX, 0, seatZ + outwardZ),
+      new THREE.Vector3(seatX, seatY, seatZ),
     ]
     waypointIndexRef.current = 0
     return () => {
@@ -76,7 +80,7 @@ export default function WalkController({
       }
     } else if (avatarState === 'TURNING') {
       // Rotate facing desk
-      const targetRot = targetDesk ? targetDesk.rot[1] + Math.PI : 0
+      const targetRot = targetDesk ? getDeskSeatRotation(targetDesk)[1] : 0
       rotationRef.current = THREE.MathUtils.lerp(rotationRef.current, targetRot, 0.15)
 
       if (Math.abs(rotationRef.current - targetRot) < 0.05 && !hasScheduledArrivalRef.current) {

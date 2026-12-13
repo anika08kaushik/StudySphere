@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import fileService from '../../services/fileService'
 import groupService from '../../services/groupService'
-import CollaborativeDocumentEditor from '../../components/CollaborativeDocumentEditor'
+import DocumentViewer from './DocumentViewer'
+import ResourceFolder from '../../components/ui/ResourceFolder'
 
 const FILE_ICONS = {
   pdf: { icon: '📄', bg: 'bg-rose-50', text: 'text-rose-600', border: 'border-rose-200' },
@@ -11,7 +12,7 @@ const FILE_ICONS = {
   default: { icon: '📁', bg: 'bg-[#F8F5FF]', text: 'text-[#493A63]', border: 'border-[#E8E0F2]' },
 }
 
-const getGroupId = (group) => String(group.id || group._id || '')
+const getGroupId = (group) => String(group._id || '')
 
 const getResponseMessage = async (error) => {
   const responseData = error.response?.data
@@ -33,9 +34,15 @@ const describeRequestError = async (label, error) => {
   return `${label}${status ? ` (HTTP ${status})` : ''}: ${message}`
 }
 
-const isEditableTextResource = (file) =>
-  /\.(md|markdown|txt)$/i.test(file?.originalName || file?.name || '') ||
-  ['text/markdown', 'text/x-markdown'].includes(file?.mimeType)
+const isSummarizableResource = (file) =>
+  /\.(pdf|docx|txt|md|markdown)$/i.test(file?.originalName || file?.name || '') ||
+  [
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'text/plain',
+    'text/markdown',
+    'text/x-markdown',
+  ].includes(String(file?.mimeType || '').toLowerCase())
 
 export default function ResourceLocker({ groupId }) {
   const [availableGroups, setAvailableGroups] = useState([])
@@ -51,14 +58,13 @@ export default function ResourceLocker({ groupId }) {
   const [search, setSearch] = useState('')
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [previewFile, setPreviewFile] = useState(null)
-  const [previewUrl, setPreviewUrl] = useState('')
-  const [previewLoading, setPreviewLoading] = useState(false)
-  const [editingDocument, setEditingDocument] = useState(false)
+  const [viewerInitialTab, setViewerInitialTab] = useState('preview')
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
 
   // Upload Form State
   const [selectedFile, setSelectedFile] = useState(null)
+  const [uploadFolderId, setUploadFolderId] = useState('')
   const activeGroupId = String(groupId || selectedGroupId || '').trim()
 
   useEffect(() => {
@@ -157,7 +163,7 @@ export default function ResourceLocker({ groupId }) {
     const formData = new FormData()
     formData.append('file', selectedFile)
     formData.append('groupId', String(activeGroupId).trim())
-    if (activeFolder) formData.append('folderId', activeFolder)
+    if (uploadFolderId) formData.append('folderId', uploadFolderId)
 
     try {
       setUploading(true)
@@ -165,9 +171,11 @@ export default function ResourceLocker({ groupId }) {
       setError('')
       const response = await fileService.uploadFile(formData, activeGroupId)
       setFileList((prev) => [response.data.data, ...prev])
+      setActiveFolder(uploadFolderId || null)
       setSearchResults(null)
       setSearch('')
       setSelectedFile(null)
+      setUploadFolderId('')
       setShowUploadModal(false)
     } catch (uploadError) {
       setUploadError(await describeRequestError('Upload request', uploadError))
@@ -186,41 +194,38 @@ export default function ResourceLocker({ groupId }) {
     }
   }
 
-  const handlePreviewFile = async (file) => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl)
+  const handleOpenDocument = (file, initialTab = 'preview') => {
+    setViewerInitialTab(initialTab)
     setPreviewFile(file)
-    setPreviewUrl('')
-    setPreviewLoading(true)
-    try {
-      const response = await fileService.getFileMeta(file._id, activeGroupId)
-      setPreviewUrl(URL.createObjectURL(response.data))
-    } catch (previewError) {
-      setError(await describeRequestError('Preview request', previewError))
-      setPreviewFile(null)
-    } finally {
-      setPreviewLoading(false)
-    }
+    setError('')
   }
 
-  const handleDownloadFile = async (file) => {
-    try {
-      const response = await fileService.downloadFile(file._id, activeGroupId)
-      const downloadUrl = URL.createObjectURL(response.data)
-      const link = document.createElement('a')
-      link.href = downloadUrl
-      link.download = file.originalName || file.name
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000)
-    } catch (downloadError) {
-      setError(await describeRequestError('Download request', downloadError))
-    }
-  }
+  const handleSummaryUpdated = useCallback((fileId, nextSummary) => {
+    setFileList((prev) =>
+      prev.map((item) =>
+        item._id === fileId
+          ? {
+              ...item,
+              aiSummary: nextSummary,
+              aiSummaryVersion: nextSummary?.meta?.version ?? item.version ?? 1,
+            }
+          : item
+      )
+    )
+    setPreviewFile((prev) =>
+      prev && prev._id === fileId
+        ? {
+            ...prev,
+            aiSummary: nextSummary,
+            aiSummaryVersion: nextSummary?.meta?.version ?? prev.version ?? 1,
+          }
+        : prev
+    )
+  }, [])
 
   const closePreview = () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl)
     setPreviewFile(null)
-    setPreviewUrl('')
-    setEditingDocument(false)
+    setViewerInitialTab('preview')
   }
 
   const filteredFiles = (searchResults ?? fileList).filter((f) => {
@@ -235,57 +240,66 @@ export default function ResourceLocker({ groupId }) {
       <div className="card-soft p-6 bg-white border-[#E8E0F2] flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-
-      {!groupId && availableGroups.length > 0 && (
-        <div className="flex items-center gap-3">
-          <label htmlFor="resource-group" className="text-xs font-bold text-[#776B88]">Study group</label>
-          <select
-            id="resource-group"
-            value={selectedGroupId}
-            onChange={(e) => {
-              setLoading(true)
-              setFileList([])
-              setFolders([])
-              setSearchResults(null)
-              setSearchError('')
-              setSearch('')
-              setSelectedGroupId(e.target.value)
-              setActiveFolder(null)
-            }}
-            className="px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-white text-[#493A63] font-semibold text-sm focus:outline-none focus:border-[#9B7EDB]"
-          >
-            {availableGroups.map((group) => {
-              const id = getGroupId(group)
-              return <option key={id} value={id}>{group.name}</option>
-            })}
-          </select>
-        </div>
-      )}
-
-      {!groupId && !loading && !error && availableGroups.length === 0 && (
-        <div className="card-soft p-8 text-center bg-white border-[#E8E0F2]">
-          <p className="text-sm font-semibold text-[#776B88]">Join or create a study group to use the resource library.</p>
-        </div>
-      )}
             <span className="text-xl">📁</span>
             <h1 className="text-xl font-bold text-[#493A63]">Campus Resource Library</h1>
           </div>
           <p className="text-xs text-[#776B88] mt-1">Access notes, lecture slides, past exams, and cheat sheets</p>
         </div>
 
-        <button
-          onClick={() => { setUploadError(''); setShowUploadModal(true) }}
-          disabled={!activeGroupId}
-          className="px-5 py-2.5 rounded-xl bg-[#9B7EDB] hover:bg-[#7A58C1] text-white font-bold text-sm shadow-xs transition-all flex items-center gap-2"
-        >
-          <span>📤</span>
-          <span>Upload Resource</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          {!groupId && availableGroups.length > 0 && (
+            <div className="flex items-center gap-3">
+              <label htmlFor="resource-group" className="text-xs font-bold text-[#776B88]">Study group</label>
+              <select
+                id="resource-group"
+                value={selectedGroupId}
+                onChange={(e) => {
+                  setLoading(true)
+                  setFileList([])
+                  setFolders([])
+                  setSearchResults(null)
+                  setSearchError('')
+                  setSearch('')
+                  setSelectedGroupId(e.target.value)
+                  setActiveFolder(null)
+                }}
+                className="px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-white text-[#493A63] font-semibold text-sm focus:outline-none focus:border-[#9B7EDB]"
+              >
+                {availableGroups.map((group) => (
+                  <option key={group._id} value={group._id}>{group.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <button
+            onClick={() => {
+              setUploadError('')
+              setSelectedFile(null)
+              setUploadFolderId(activeFolder || '')
+              setShowUploadModal(true)
+            }}
+            disabled={!activeGroupId}
+            className="px-5 py-2.5 rounded-xl bg-[#9B7EDB] hover:bg-[#7A58C1] text-white font-bold text-sm shadow-xs transition-all flex items-center gap-2"
+          >
+            <span>📤</span>
+            <span>Upload Resource</span>
+          </button>
+        </div>
       </div>
+
+      {!groupId && !loading && !error && availableGroups.length === 0 && (
+        <div className="card-soft p-8 text-center bg-white border-[#E8E0F2]">
+          <p className="text-sm font-semibold text-[#776B88]">Join or create a study group to use the resource library.</p>
+        </div>
+      )}
 
       {/* Folders & Search Row */}
       <div className="space-y-4">
-        <div className="flex items-center gap-3">
+        <div className="relative mx-auto w-full max-w-3xl">
+          <span aria-hidden="true" className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 text-lg text-[#776B88]">
+            🔍
+          </span>
           <input
             type="text"
             placeholder="Search study materials & files..."
@@ -298,32 +312,32 @@ export default function ResourceLocker({ groupId }) {
               }
             }}
             aria-label="Search study materials and files"
-            className="w-full max-w-md px-4 py-2.5 rounded-xl border border-[#E8E0F2] bg-white text-[#493A63] font-semibold text-sm focus:outline-none focus:border-[#9B7EDB] shadow-xs"
+            className="h-14 w-full rounded-lg border border-[#D8CBE8] bg-white py-3 pl-14 pr-5 text-base font-semibold text-[#493A63] shadow-[0_8px_24px_rgba(73,58,99,.08)] placeholder:text-[#9789B0] focus:border-[#9B7EDB] focus:outline-none focus:ring-2 focus:ring-[#9B7EDB]/20"
           />
         </div>
 
-        {/* Folder Chips */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {folders.map((f) => {
-            const isSelected = activeFolder === f._id
-            return (
-              <button
-                key={f._id}
-                onClick={() => setActiveFolder(isSelected ? null : f._id)}
-                className={`flex items-center gap-3 p-3.5 rounded-2xl border text-left transition-all ${
-                  isSelected
-                    ? 'bg-[#E9DFFF] border-[#9B7EDB] shadow-xs font-bold text-[#493A63]'
-                    : 'bg-white border-[#E8E0F2] hover:border-[#C9B8E8] text-[#776B88]'
-                }`}
-              >
-                <div className="w-9 h-9 rounded-xl bg-white border border-[#E8E0F2] flex items-center justify-center text-base shadow-xs">
-                  📁
-                </div>
-                <span className="text-xs font-bold truncate">{f.name}</span>
-              </button>
-            )
-          })}
-        </div>
+        {/* Resource Folders */}
+        {folders.length > 0 && (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {folders.map((folder, index) => {
+              const folderCount = fileList.filter((file) => {
+                const fileFolderId = typeof file.folderId === 'object' ? file.folderId?._id : file.folderId
+                return String(fileFolderId || '') === String(folder._id)
+              }).length
+              const isSelected = String(activeFolder || '') === String(folder._id)
+              return (
+                <ResourceFolder
+                  key={folder._id}
+                  folder={folder}
+                  count={folderCount}
+                  index={index}
+                  selected={isSelected}
+                  onClick={() => setActiveFolder(isSelected ? null : String(folder._id))}
+                />
+              )
+            })}
+          </div>
+        )}
       </div>
 
       {activeFolder && (
@@ -355,7 +369,7 @@ export default function ResourceLocker({ groupId }) {
           return (
             <div
               key={f._id}
-              onClick={() => handlePreviewFile(f)}
+              onClick={() => handleOpenDocument(f, 'preview')}
               className="card-soft p-4 bg-white border-[#E8E0F2] hover:border-[#9B7EDB] transition-all flex items-center justify-between gap-4 cursor-pointer group"
             >
               <div className="flex items-center gap-3.5 min-w-0">
@@ -367,14 +381,30 @@ export default function ResourceLocker({ groupId }) {
                     {f.name}
                   </h4>
                   <p className="text-xs text-[#776B88] mt-0.5">
-                    {typeof f.size === 'number' ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : f.size || '2.4 MB'} • {fileType?.toUpperCase()} • Uploaded by {f.uploadedBy?.name || f.uploadedBy || 'Student'}
+                    {typeof f.size === 'number' ? `${(f.size / (1024 * 1024)).toFixed(2)} MB` : f.size || 'Unknown size'} • {fileType?.toUpperCase()} • Uploaded by {f.uploadedBy?.name || f.uploadedBy || 'Student'}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {isSummarizableResource(f) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleOpenDocument(f, 'summary')
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#F3ECFE] hover:bg-[#E9DFFF] text-[#7A58C1] border border-[#C9B8E8] text-xs font-bold transition-all"
+                  >
+                    ✨ AI Summary
+                  </button>
+                )}
                 <button
-                  onClick={() => handlePreviewFile(f)}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    handleOpenDocument(f, 'preview')
+                  }}
                   className="px-3.5 py-1.5 rounded-xl bg-[#F8F5FF] hover:bg-[#E9DFFF] text-[#493A63] border border-[#E8E0F2] text-xs font-bold transition-all"
                 >
                   Preview
@@ -426,6 +456,23 @@ export default function ResourceLocker({ groupId }) {
                 Study group: <span className="text-[#493A63]">{availableGroups.find((group) => getGroupId(group) === activeGroupId)?.name || 'Current group'}</span>
               </p>
 
+              <div>
+                <label htmlFor="upload-folder" className="block text-xs font-bold text-[#776B88] uppercase mb-1">
+                  Resource folder
+                </label>
+                <select
+                  id="upload-folder"
+                  value={uploadFolderId}
+                  onChange={(event) => setUploadFolderId(event.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-[#493A63] font-semibold text-xs focus:outline-none focus:border-[#9B7EDB]"
+                >
+                  <option value="">No folder</option>
+                  {folders.map((folder) => (
+                    <option key={folder._id} value={folder._id}>{folder.name}</option>
+                  ))}
+                </select>
+              </div>
+
               {uploadError && <p role="alert" className="text-xs font-semibold text-rose-600">{uploadError}</p>}
 
               <div className="pt-2 flex items-center justify-end gap-2">
@@ -450,68 +497,19 @@ export default function ResourceLocker({ groupId }) {
         </div>
       )}
 
-      {/* File Preview Modal */}
+      {/* Document Viewer Modal (Preview, AI Summary, Collaborative Edit) */}
       {previewFile && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 pb-24 md:pb-4 bg-[#493A63]/30 backdrop-blur-sm">
-          <div className={`card-soft p-6 bg-white border-[#E8E0F2] ${editingDocument ? 'max-w-5xl' : 'max-w-lg'} w-full max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl`}>
-            {editingDocument ? (
-              <CollaborativeDocumentEditor
-                file={previewFile}
-                groupId={activeGroupId}
-                onClose={() => {
-                  setEditingDocument(false)
-                  handlePreviewFile(previewFile)
-                }}
-              />
-            ) : (
-              <>
-            <div className="flex items-center justify-between pb-3 border-b border-[#E8E0F2]">
-              <div className="flex items-center gap-2">
-                <span>📄</span>
-                <h2 className="text-base font-bold text-[#493A63]">{previewFile.name}</h2>
-              </div>
-              <button onClick={closePreview} className="text-[#776B88] font-bold">
-                ✕
-              </button>
-            </div>
-
-            <div className="py-8 text-center space-y-3 bg-[#F8F5FF] rounded-2xl border border-[#E8E0F2] my-4">
-              {previewLoading && <p className="text-xs text-[#776B88] font-semibold">Retrieving resource...</p>}
-              {!previewLoading && previewUrl && previewFile.mimeType === 'application/pdf' && (
-                <iframe src={previewUrl} title={previewFile.name} className="w-full h-96 rounded-xl" />
-              )}
-              {!previewLoading && previewUrl && previewFile.mimeType?.startsWith('image/') && (
-                <img src={previewUrl} alt={previewFile.name} className="max-h-96 max-w-full mx-auto rounded-xl" />
-              )}
-              {!previewLoading && previewUrl && !previewFile.mimeType?.startsWith('image/') && previewFile.mimeType !== 'application/pdf' && (
-                <p className="text-xs text-[#776B88] font-semibold">Resource retrieved and ready to download.</p>
-              )}
-              {previewUrl && (
-                <button onClick={() => handleDownloadFile(previewFile)} className="inline-block text-[11px] text-[#9B7EDB] font-bold hover:underline">
-                  Download {previewFile.name}
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2">
-              {isEditableTextResource(previewFile) && (
-                <button
-                  onClick={() => setEditingDocument(true)}
-                  disabled={previewLoading || !previewUrl}
-                  className="px-5 py-2 rounded-xl border border-[#9B7EDB] text-[#493A63] font-bold text-xs disabled:opacity-50"
-                >
-                  Edit collaboratively
-                </button>
-              )}
-              <button
-                onClick={closePreview}
-                className="px-5 py-2 rounded-xl bg-[#9B7EDB] text-white font-bold text-xs shadow-xs"
-              >
-                Close Preview
-              </button>
-            </div>
-              </>
-            )}
+          <div className="card-soft p-6 bg-white border-[#E8E0F2] max-w-4xl w-full max-h-[calc(100vh-2rem)] overflow-y-auto shadow-xl">
+            <DocumentViewer
+              key={`${previewFile._id}-${viewerInitialTab}`}
+              file={previewFile}
+              groupId={activeGroupId}
+              initialTab={viewerInitialTab}
+              onClose={closePreview}
+              onSummaryUpdated={handleSummaryUpdated}
+              onFileChanged={() => loadResources(activeGroupId, () => false)}
+            />
           </div>
         </div>
       )}

@@ -1,5 +1,7 @@
 const allowedMimeTypes = new Set([
   'text/plain',
+  'text/markdown',
+  'text/x-markdown',
   'application/pdf',
 
   'application/msword',

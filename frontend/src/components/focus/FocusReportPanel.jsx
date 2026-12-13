@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import focusService from '../../services/focusService'
 import api from '../../services/api'
 
@@ -50,31 +50,37 @@ export default function FocusReportPanel() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [downloading, setDownloading] = useState(false)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const params = { period, type: type || 'ALL' }
-      if (groupId !== 'ALL') params.groupId = groupId
-      const res = await focusService.getFocusReport(params)
-      setReport(res.data?.data || null)
-
-      const sessionsRes = await focusService.getSessions({ limit: 8, page: 1 })
-      setRecent(sessionsRes.data?.data || [])
-    } catch (err) {
-      console.error('Unable to load focus report:', err)
-      setError(err.response?.data?.message || 'Unable to load focus report')
-      setReport(null)
-      setRecent([])
-    } finally {
-      setLoading(false)
-    }
-  }, [period, type, groupId])
+  const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
-    load()
-  }, [load])
+    let cancelled = false
+    const fetchReport = async () => {
+      try {
+        const params = { period, type: type || 'ALL' }
+        if (groupId !== 'ALL') params.groupId = groupId
+        const res = await focusService.getFocusReport(params)
+        const sessionsRes = await focusService.getSessions({ limit: 8, page: 1 })
+
+        if (cancelled) return
+        setError('')
+        setReport(res.data?.data || null)
+        setRecent(sessionsRes.data?.data || [])
+      } catch (err) {
+        if (cancelled) return
+        console.error('Unable to load focus report:', err)
+        setError(err.response?.data?.message || 'Unable to load focus report')
+        setReport(null)
+        setRecent([])
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+
+    fetchReport()
+    return () => {
+      cancelled = true
+    }
+  }, [period, type, groupId, retryCount])
 
   useEffect(() => {
     const loadGroups = async () => {
@@ -143,199 +149,255 @@ export default function FocusReportPanel() {
   }
 
   return (
-    <div className="card-soft p-6 bg-white border-[#E8E0F2]">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div className="flex items-center gap-2">
-          <span className="text-xl">📊</span>
-          <h2 className="text-lg font-bold text-[#493A63]">Focus Reports</h2>
+    <section
+      aria-labelledby="focus-history-reports-title"
+      className="card-soft space-y-7 bg-white p-5 md:p-7"
+    >
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-3">
+            <span className="text-xl" aria-hidden="true">📊</span>
+            <h2 id="focus-history-reports-title" className="text-2xl font-extrabold tracking-tight text-[#493A63] md:text-3xl">
+              Focus History &amp; Reports
+            </h2>
+          </div>
+          <p className="mt-2 text-sm leading-relaxed text-[#776B88]">
+            Review individual sessions and explore filtered focus trends.
+          </p>
         </div>
         <button
           onClick={downloadCsv}
           disabled={downloading || !report}
-          className="px-3.5 py-1.5 rounded-xl bg-[#F8F5FF] hover:bg-[#E9DFFF] border border-[#E8E0F2] text-xs font-bold text-[#493A63] cursor-pointer transition-colors disabled:opacity-50"
+          className="rounded-xl bg-[#E9DFFF] px-4 py-2.5 text-xs font-bold text-[#493A63] transition-colors hover:bg-[#D8C8ED] disabled:opacity-50"
         >
           ⬇ {downloading ? 'Preparing...' : 'Download CSV'}
         </button>
-      </div>
+      </header>
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2 mb-5">
-        {PERIODS.map((p) => (
-          <button
-            key={p.value}
-            onClick={() => setPeriod(p.value)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              period === p.value
-                ? 'bg-[#9B7EDB] text-white shadow-xs'
-                : 'bg-[#F8F5FF] text-[#776B88] border border-[#E8E0F2] hover:text-[#493A63]'
-            }`}
-          >
-            {p.label}
-          </button>
-        ))}
-
-        <select
-          value={type}
-          onChange={(e) => setType(e.target.value)}
-          className="ml-auto px-2.5 py-1.5 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-xs font-bold text-[#493A63] cursor-pointer focus:outline-none"
-        >
-          {TYPES.map((t) => (
-            <option key={t.value} value={t.value}>
-              {t.label}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={groupId}
-          onChange={(e) => setGroupId(e.target.value)}
-          className="px-2.5 py-1.5 rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] text-xs font-bold text-[#493A63] cursor-pointer focus:outline-none"
-        >
-          <option value="ALL">All groups</option>
-          {groups.map((g) => (
-            <option key={g._id || g.id} value={g._id || g.id}>
-              {g.name}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {/* States */}
-      {loading ? (
-        <div className="flex items-end gap-1.5 h-40 animate-pulse">
-          {Array.from({ length: 14 }).map((_, i) => (
-            <div
-              key={i}
-              className="flex-1 rounded-t-lg bg-[#F3ECFE]"
-              style={{ height: `${30 + ((i * 37) % 60)}%` }}
-            />
-          ))}
-        </div>
-      ) : error ? (
-        <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-xs font-semibold text-rose-700 flex items-center justify-between">
-          <span>⚠ {error}</span>
-          <button onClick={load} className="font-bold underline cursor-pointer">
-            Retry
-          </button>
-        </div>
-      ) : !report || report.totals.totalTimeSeconds === 0 ? (
-        <div className="rounded-2xl bg-[#F8F5FF] border border-[#E8E0F2] p-8 text-center">
-          <p className="text-3xl mb-2">🌱</p>
-          <p className="text-sm font-bold text-[#493A63]">No sessions in this range yet</p>
-          <p className="text-xs text-[#776B88] mt-1">
-            Start a focus session in the library and it will show up here.
+      <section aria-labelledby="focus-reports-title" className="space-y-4">
+        <div>
+          <h3 id="focus-reports-title" className="text-lg font-extrabold tracking-tight text-[#493A63]">Focus Reports</h3>
+          <p className="mt-1 text-xs text-[#776B88]">
+            Filter by time period, session type, or study group.
           </p>
         </div>
-      ) : (
-        <>
-          {/* Totals row */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
-            <div className="p-3 rounded-2xl bg-[#F3ECFE] border border-[#E8E0F2]">
-              <p className="text-[10px] font-black uppercase tracking-wider text-[#776B88]">Focus time</p>
-              <p className="text-lg font-extrabold text-[#493A63]">{formatMinutes(report.totals.focusSeconds)}</p>
-            </div>
-            <div className="p-3 rounded-2xl bg-[#FDF5F1] border border-[#F8DCD0]">
-              <p className="text-[10px] font-black uppercase tracking-wider text-[#776B88]">Break time</p>
-              <p className="text-lg font-extrabold text-[#493A63]">{formatMinutes(report.totals.breakSeconds)}</p>
-            </div>
-            <div className="p-3 rounded-2xl bg-[#EBF7EE] border border-[#D9E8DC]">
-              <p className="text-[10px] font-black uppercase tracking-wider text-[#776B88]">Sessions</p>
-              <p className="text-lg font-extrabold text-[#493A63]">
-                {report.totals.completedCount}
-                <span className="text-xs text-[#776B88]"> +{report.totals.interruptedCount} interrupted</span>
-              </p>
-            </div>
-            <div className="p-3 rounded-2xl bg-[#FCF9EE] border border-[#F6EBD0]">
-              <p className="text-[10px] font-black uppercase tracking-wider text-[#776B88]">Completion rate</p>
-              <p className="text-lg font-extrabold text-[#493A63]">{report.totals.completionRate}%</p>
-            </div>
-          </div>
 
-          {/* Stacked bar chart */}
-          <div className="flex items-end gap-1 h-36 mb-1.5">
-            {report.buckets.map((b) => {
-              const focusH = (b.focusSeconds / maxSeconds) * 100
-              const breakH = (b.breakSeconds / maxSeconds) * 100
-              const hasData = b.focusSeconds + b.breakSeconds > 0
-              return (
-                <div
-                  key={b.key}
-                  className="flex-1 flex flex-col justify-end group relative"
-                  title={`${b.key}: ${formatMinutes(b.focusSeconds)} focus, ${formatMinutes(b.breakSeconds)} break (${b.completedCount} completed)`}
-                >
-                  <div
-                    className="w-full rounded-t-md bg-[#9B7EDB] group-hover:bg-[#7A58C1] transition-colors"
-                    style={{ height: `${focusH}%`, minHeight: b.focusSeconds > 0 ? 4 : 0 }}
-                  />
-                  <div
-                    className={`w-full bg-[#F4C9B4] transition-colors ${b.focusSeconds > 0 ? '' : 'rounded-t-md'}`}
-                    style={{ height: `${breakH}%`, minHeight: b.breakSeconds > 0 ? 4 : 0 }}
-                  />
-                  {!hasData && <div className="h-1 w-full rounded bg-[#F3ECFE]" />}
-                </div>
-              )
-            })}
-          </div>
-          {/* X labels */}
-          <div className="flex gap-1 mb-4">
-            {report.buckets.map((b, i) => (
-              <div key={b.key} className="flex-1 text-center text-[9px] font-bold text-[#776B88] truncate">
-                {report.buckets.length <= 14 || i % 5 === 0 ? b.label.replace('Week of ', '') : ''}
-              </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {PERIODS.map((p) => (
+            <button
+              key={p.value}
+              onClick={() => {
+                if (period === p.value) return
+                setLoading(true)
+                setError('')
+                setPeriod(p.value)
+              }}
+              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-all ${
+                period === p.value
+                  ? 'bg-[#9B7EDB] text-white shadow-xs'
+                  : 'border border-[#E8E0F2] bg-[#F8F5FF] text-[#776B88] hover:text-[#493A63]'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+
+          <select
+            aria-label="Filter report by session type"
+            value={type}
+            onChange={(e) => {
+              setLoading(true)
+              setError('')
+              setType(e.target.value)
+            }}
+            className="ml-auto rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] px-2.5 py-1.5 text-xs font-bold text-[#493A63] focus:outline-none"
+          >
+            {TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter report by study group"
+            value={groupId}
+            onChange={(e) => {
+              setLoading(true)
+              setError('')
+              setGroupId(e.target.value)
+            }}
+            className="rounded-xl border border-[#E8E0F2] bg-[#F8F5FF] px-2.5 py-1.5 text-xs font-bold text-[#493A63] focus:outline-none"
+          >
+            <option value="ALL">All groups</option>
+            {groups.map((g) => (
+              <option key={g._id || g.id} value={g._id || g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {loading ? (
+          <div className="flex h-48 items-end gap-2 rounded-3xl border border-[#E8E0F2] bg-gradient-to-br from-[#F8F5FF] to-white p-5" aria-label="Loading focus report">
+            {Array.from({ length: 14 }).map((_, i) => (
+              <div
+                key={i}
+                className="flex-1 animate-pulse rounded-t-lg bg-[#D9CCF0]"
+                style={{ height: `${30 + ((i * 37) % 60)}%` }}
+              />
             ))}
           </div>
-          <div className="flex items-center gap-4 mb-6 text-[10px] font-bold text-[#776B88]">
-            <span className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded bg-[#9B7EDB]" /> Focus
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded bg-[#F4C9B4]" /> Break
-            </span>
-            <span className="ml-auto">Hover a bar for details</span>
+        ) : error ? (
+          <div role="alert" className="flex items-center justify-between gap-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-rose-700">
+            <span>⚠ {error}</span>
+            <button
+              onClick={() => {
+                setLoading(true)
+                setError('')
+                setRetryCount((count) => count + 1)
+              }}
+              className="shrink-0 font-bold underline"
+            >
+              Retry
+            </button>
           </div>
-
-          {/* Recent sessions detail */}
-          <h3 className="text-xs font-black uppercase tracking-wider text-[#776B88] mb-3">
-           🕐 Recent sessions
-          </h3>
-          {recent.length === 0 ? (
-            <p className="text-xs text-[#776B88] bg-[#F8F5FF] border border-[#E8E0F2] rounded-xl p-4">
-              No sessions recorded yet your first pomodoro will appear here.
+        ) : !report || report.totals.totalTimeSeconds === 0 ? (
+          <div className="rounded-3xl bg-[#E8F4EA] p-9 text-center">
+            <p className="mb-2 text-3xl" aria-hidden="true">🌱</p>
+            <p className="text-sm font-bold text-[#493A63]">No sessions in this range yet</p>
+            <p className="mt-1 text-xs text-[#776B88]">
+              Start a focus session in the library and it will show up here.
             </p>
-          ) : (
-            <div className="space-y-2">
-              {recent.map((s) => (
-                <div
-                  key={s._id}
-                  className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#F8F5FF] border border-[#E8E0F2] text-xs"
-                >
-                  <span className="text-base">
-                    {s.sessionType === 'FOCUS' ? '🍅' : s.sessionType === 'SHORT_BREAK' ? '☕' : '🌴'}
+          </div>
+        ) : (
+          <>
+            <dl className="grid grid-cols-2 overflow-hidden rounded-3xl bg-[#F0EAF8] xl:grid-cols-4">
+              <div className="border-b border-r border-[#CBBBE3] p-4 sm:p-5 xl:border-b-0">
+                <dt className="text-[10px] font-bold uppercase tracking-wider text-[#776B88]">Focus time</dt>
+                <dd className="mt-2 text-2xl font-extrabold text-[#6242A3]">{formatMinutes(report.totals.focusSeconds)}</dd>
+              </div>
+              <div className="border-b border-[#CBBBE3] p-4 sm:p-5 xl:border-b-0 xl:border-r">
+                <dt className="text-[10px] font-bold uppercase tracking-wider text-[#776B88]">Break time</dt>
+                <dd className="mt-2 text-2xl font-extrabold text-[#B86E7D]">{formatMinutes(report.totals.breakSeconds)}</dd>
+              </div>
+              <div className="border-r border-[#CBBBE3] p-4 sm:p-5">
+                <dt className="text-[10px] font-bold uppercase tracking-wider text-[#776B88]">Sessions</dt>
+                <dd className="mt-2 text-2xl font-extrabold text-[#4C8A78]">
+                  {report.totals.completedCount}
+                  <span className="ml-1 text-xs font-semibold text-[#776B88]">
+                    +{report.totals.interruptedCount} interrupted
                   </span>
-                  <div className="min-w-0">
-                    <p className="font-bold text-[#493A63]">
-                      {fmtDate(s.startTime)} ‧ {fmtTime(s.startTime)} - {fmtTime(s.endTime)}
-                      {s.groupId?.name ? ` ‧ ${s.groupId.name}` : ''}
-                    </p>
-                    <p className="text-[#776B88]">
-                      {Math.round((s.duration || 0) / 60)} min{' '}
-                      {s.sessionType === 'FOCUS' ? 'focused' : 'break'}
-                    </p>
+                </dd>
+              </div>
+              <div className="p-4 sm:p-5">
+                <dt className="text-[10px] font-bold uppercase tracking-wider text-[#776B88]">Completion rate</dt>
+                <dd className="mt-2 text-2xl font-extrabold text-[#4D829A]">{report.totals.completionRate}%</dd>
+              </div>
+            </dl>
+
+            <figure className="rounded-3xl bg-[#E8F3F7] p-5 sm:p-6">
+              <div className="mb-4">
+                <h4 className="text-lg font-extrabold text-[#493A63]">Focus and break activity</h4>
+                <p className="mt-1 text-[10px] text-[#776B88]">
+                  Focus and break duration by {period} period.
+                </p>
+              </div>
+              <div className="overflow-x-auto pb-2">
+                <div style={{ minWidth: `${Math.max(560, Math.min(report.buckets.length * 16, 1800))}px` }}>
+                  <div className="flex h-48 items-end gap-1.5 border-b border-[#E8E0F2]">
+                    {report.buckets.map((b) => {
+                      const focusH = (b.focusSeconds / maxSeconds) * 100
+                      const breakH = (b.breakSeconds / maxSeconds) * 100
+                      const hasData = b.focusSeconds + b.breakSeconds > 0
+                      return (
+                        <div
+                          key={b.key}
+                          className="group relative flex h-full flex-1 flex-col justify-end"
+                          title={`${b.key}: ${formatMinutes(b.focusSeconds)} focus, ${formatMinutes(b.breakSeconds)} break (${b.completedCount} completed)`}
+                        >
+                          <div
+                            className="w-full rounded-t-md bg-[#9B7EDB] transition-colors group-hover:bg-[#7A58C1]"
+                            style={{ height: `${focusH}%`, minHeight: b.focusSeconds > 0 ? 4 : 0 }}
+                          />
+                          <div
+                            className={`w-full bg-[#F4C9B4] ${b.focusSeconds > 0 ? '' : 'rounded-t-md'}`}
+                            style={{ height: `${breakH}%`, minHeight: b.breakSeconds > 0 ? 4 : 0 }}
+                          />
+                          {!hasData && <div className="h-1 w-full rounded bg-[#F3ECFE]" />}
+                        </div>
+                      )
+                    })}
                   </div>
-                  <span
-                    className={`ml-auto px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
-                      STATUS_STYLES[s.status] || 'bg-slate-100 text-slate-700'
-                    }`}
-                  >
-                    {s.status}
-                  </span>
+                  <div className="mt-2 flex gap-1.5">
+                    {report.buckets.map((b, i) => (
+                      <div key={b.key} className="flex-1 truncate text-center text-[9px] font-bold text-[#776B88]">
+                        {report.buckets.length <= 14 || i % 5 === 0 ? b.label.replace('Week of ', '') : ''}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-    </div>
+              </div>
+              <figcaption className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-[10px] font-bold text-[#776B88]">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-3 w-3 rounded bg-[#9B7EDB]" /> Focus
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-3 w-3 rounded bg-[#F4C9B4]" /> Break
+                </span>
+                <span className="sm:ml-auto">Hover a bar for details</span>
+              </figcaption>
+            </figure>
+          </>
+        )}
+      </section>
+
+      <section aria-labelledby="focus-history-title" className="border-t border-[#E8E0F2] pt-6">
+        <div className="mb-3">
+          <h3 id="focus-history-title" className="text-base font-extrabold tracking-tight text-[#493A63]">Focus History</h3>
+          <p className="mt-1 text-xs text-[#776B88]">Your eight most recent recorded sessions.</p>
+        </div>
+        {loading ? (
+          <div className="space-y-3" aria-label="Loading focus session history">
+            {[0, 1, 2].map((row) => (
+              <div key={row} className="h-12 animate-pulse rounded-xl bg-[#F8F5FF]" />
+            ))}
+          </div>
+        ) : error ? (
+          <p className="text-xs text-[#776B88]">Session history is unavailable while the report cannot be loaded.</p>
+        ) : recent.length === 0 ? (
+          <p className="rounded-2xl bg-[#FBE9ED] p-5 text-sm text-[#776B88]">
+            No sessions recorded yet. Your first focus session will appear here.
+          </p>
+        ) : (
+          <div className="ml-1 border-l-2 border-[#D8C8ED] pl-5">
+            {recent.map((s) => (
+              <article key={s._id} className="relative flex flex-wrap items-center gap-3 border-b border-[#EEE8F4] py-3 last:border-b-0">
+                <span aria-hidden="true" className="absolute -left-[27px] h-3 w-3 rounded-full border-2 border-white bg-[#9B7EDB] shadow-sm" />
+                <span aria-hidden="true" className="text-lg">
+                  {s.sessionType === 'FOCUS' ? '🍅' : s.sessionType === 'SHORT_BREAK' ? '☕' : '🌴'}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-[#493A63]">
+                    {fmtDate(s.startTime)} · {fmtTime(s.startTime)}–{fmtTime(s.endTime)}
+                    {s.groupId?.name ? ` · ${s.groupId.name}` : ''}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#776B88]">
+                    {Math.round((s.duration || 0) / 60)} min {s.sessionType === 'FOCUS' ? 'focused' : 'break'}
+                  </p>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-1 text-[9px] font-bold uppercase ${
+                    STATUS_STYLES[s.status] || 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {s.status}
+                </span>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+    </section>
   )
 }

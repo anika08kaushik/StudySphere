@@ -95,6 +95,7 @@ export default function FocusRoom({ groupId: workspaceGroupId, group: workspaceG
   const selectedDeskIndex = hasLeftDesk || savedDeskIndex < 0 ? null : savedDeskIndex
   const pendingSeatIdRef = useRef(null)
   const [isRestoringSeat, setIsRestoringSeat] = useState(true)
+  const [hasReceivedPresence, setHasReceivedPresence] = useState(false)
   const [showAvatarPicker, setShowAvatarPicker] = useState(false)
   const [cameraMode, setCameraMode] = useState('EXPLORE')
   const [hasChosenCameraMode, setHasChosenCameraMode] = useState(false)
@@ -247,12 +248,14 @@ export default function FocusRoom({ groupId: workspaceGroupId, group: workspaceG
     const handlePresence = (data) => {
       if (String(data.groupId) === String(selectedGroupId)) {
         setParticipants(data.participants || [])
+        setHasReceivedPresence(true)
       }
     }
 
     const handleJoined = (data) => {
       if (String(data.groupId) === String(selectedGroupId)) {
         setParticipants(data.participants || [])
+        setHasReceivedPresence(true)
         const ownParticipant = (data.participants || []).find(
           (participant) => participant.socketId === socket.id
         )
@@ -637,6 +640,13 @@ export default function FocusRoom({ groupId: workspaceGroupId, group: workspaceG
   const handleSelectDesk = (index) => {
     const desk = DESK_LAYOUT[index]
     if (!desk) return
+    const occupiedByOther = participants.some(
+      (participant) => participant.deskIndex === index && participant.socketId !== socket.id
+    )
+    if (occupiedByOther) {
+      setSessionCompletedAlert('That desk is occupied. Choose another available seat.')
+      return
+    }
     saveFocusSeat(userId, selectedGroupId, desk.id)
     pendingSeatIdRef.current = desk.id
     setHasLeftDesk(false)
@@ -655,11 +665,15 @@ export default function FocusRoom({ groupId: workspaceGroupId, group: workspaceG
   }
 
   const handleLeaveDesk = () => {
-    if (timerRunning && activeFocusedSeconds >= 30) {
-      handleStopAndSave()
+    if (timerRunning || activeFocusedSeconds > 0) {
+      void handleStopAndSave()
+    } else {
+      queueTimerStateOperation(() => focusService.clearTimerState(selectedGroupId))
+        .catch((err) => console.warn('Failed to clear timer after leaving desk:', err?.message))
     }
     setHasLeftDesk(true)
     pendingSeatIdRef.current = null
+    clearSavedFocusSeat(userId, selectedGroupId)
     setIsRestoringSeat(false)
     setIsStudying(false)
     setTimerRunning(false)
@@ -675,6 +689,11 @@ export default function FocusRoom({ groupId: workspaceGroupId, group: workspaceG
     const remainder = secs % 60
     return `${String(mins).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`
   }
+
+  const isSeatOccupied = (index) =>
+    participants.some(
+      (participant) => participant.deskIndex === index && participant.socketId !== socket.id
+    )
 
   return (
     <div className="space-y-4 max-w-7xl mx-auto relative px-2 md:px-4 py-2">
@@ -731,6 +750,7 @@ export default function FocusRoom({ groupId: workspaceGroupId, group: workspaceG
                 // background while nobody is here.
                 persistTimerState({ isRunning: false })
                 pendingSeatIdRef.current = null
+                setHasReceivedPresence(false)
                 setSelectedGroupId(nextGroupId)
                 setSubjectSelection({ groupId: nextGroupId, subject: null })
                 setHasLeftDesk(false)
@@ -823,6 +843,59 @@ export default function FocusRoom({ groupId: workspaceGroupId, group: workspaceG
           Drag to rotate · scroll or pinch to zoom
         </div>
       </div>
+
+      <section
+        aria-label="Choose a study seat"
+        className="card-soft border-[#E8E0F2] bg-white p-4"
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-extrabold text-[#493A63]">Choose your seat</h2>
+            <p className="mt-0.5 text-xs text-[#776B88]">
+              {hasReceivedPresence
+                ? `${DESK_LAYOUT.filter((_, index) => !isSeatOccupied(index) && selectedDeskIndex !== index).length} seats available`
+                : 'Syncing live seat availability…'}
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-[10px] font-semibold text-[#776B88]">
+            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#BFD8C0]" /> Available</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#E8C3CF]" /> Occupied</span>
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+          {DESK_LAYOUT.map((desk, index) => {
+            const occupiedByOther = isSeatOccupied(index)
+            const isCurrentSeat = selectedDeskIndex === index
+            return (
+              <button
+                key={desk.id}
+                type="button"
+                aria-label={`Desk ${String(index + 1).padStart(2, '0')}, ${
+                  isCurrentSeat ? 'your seat' : occupiedByOther ? 'occupied' : 'available'
+                }`}
+                aria-pressed={isCurrentSeat}
+                disabled={!hasReceivedPresence || occupiedByOther || isCurrentSeat}
+                onClick={() => handleSelectDesk(index)}
+                className={`rounded-xl px-2 py-3 text-xs font-bold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7655BC] disabled:cursor-not-allowed ${
+                  isCurrentSeat
+                    ? 'bg-[#E9DFFF] text-[#493A63] ring-2 ring-inset ring-[#9B7EDB]'
+                    : occupiedByOther
+                      ? 'bg-[#F8E8ED] text-[#9A6572]'
+                      : 'bg-[#E8F4EA] text-[#376B58] hover:bg-[#D8EBDD]'
+                }`}
+              >
+                <span className="block text-base" aria-hidden="true">
+                  {isCurrentSeat ? '🪑' : occupiedByOther ? '🔒' : '🪑'}
+                </span>
+                <span className="mt-1 block">Desk {String(index + 1).padStart(2, '0')}</span>
+                <span className="mt-0.5 block text-[9px] font-semibold">
+                  {isCurrentSeat ? 'Your seat' : occupiedByOther ? 'Occupied' : 'Available'}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </section>
 
       {/* 3D Library Canvas Container */}
       <div className="relative w-full h-[560px] md:h-[660px] rounded-3xl overflow-hidden card-soft border-[#E8E0F2] bg-[#F8F5FF] shadow-inner">

@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useAuth } from '../hooks/useAuth'
 import api from '../services/api'
 import Input from '../components/ui/Input'
 import Button from '../components/ui/Button'
@@ -9,7 +8,6 @@ export default function Register() {
   const [form, setForm] = useState({ name: '', email: '', password: '', department: '', semester: '' })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const { login } = useAuth()
   const navigate = useNavigate()
 
   const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value })
@@ -36,7 +34,7 @@ export default function Register() {
             <span className="text-white font-extrabold text-2xl">SS</span>
           </div>
           <h2 className="text-3xl font-extrabold text-[#493A63] mb-4">Start your study journey</h2>
-          <p className="text-[#776B88] font-bold text-base">Join thousands of students collaborating and focusing together.</p>
+          <p className="text-[#776B88] font-bold text-base">Create an account to collaborate and focus with your study groups.</p>
         </div>
       </div>
 
@@ -53,7 +51,7 @@ export default function Register() {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && <p className="text-sm text-red-500 bg-red-50 p-3 rounded-lg">{error}</p>}
-            <Input label="Full Name" name="name" placeholder="Anika Kaushik" value={form.name} onChange={handleChange} required />
+            <Input label="Full Name" name="name" placeholder="Your full name" value={form.name} onChange={handleChange} required />
             <Input label="Email" name="email" type="email" placeholder="you@university.edu" value={form.email} onChange={handleChange} required />
             <Input label="Password" name="password" type="password" placeholder="••••••••" value={form.password} onChange={handleChange} required />
             <div className="grid grid-cols-2 gap-3">

@@ -2,6 +2,14 @@ import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api from '../../services/api'
 
+const GROUP_ACCENTS = [
+  'from-[#E9DFFF] via-[#F3ECFE] to-white',
+  'from-[#DCEFE3] via-[#EDF7F0] to-white',
+  'from-[#DDECF4] via-[#EFF6FA] to-white',
+  'from-[#F8E2E8] via-[#FCF0F3] to-white',
+  'from-[#F8EBCB] via-[#FCF6E8] to-white',
+]
+
 export default function Groups() {
   const [groupList, setGroupList] = useState([])
   const [search, setSearch] = useState('')
@@ -119,21 +127,24 @@ export default function Groups() {
       </div>
 
       {/* Search Filter */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1 max-w-md">
+      <div className="flex justify-center">
+        <div className="relative w-full max-w-3xl">
+          <span aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lg text-[#7655BC]">
+            🔎
+          </span>
           <input
             type="text"
             placeholder="Search study groups or subjects..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full px-4 py-2.5 rounded-xl border border-[#E8E0F2] bg-white text-[#493A63] font-semibold text-sm focus:outline-none focus:border-[#9B7EDB] shadow-xs"
+            className="h-14 w-full rounded-lg border border-[#D8C8ED] bg-white pl-12 pr-4 text-base font-medium text-[#493A63] shadow-[0_8px_24px_rgba(73,58,99,.08)] outline-none transition focus:border-[#7655BC] focus:ring-4 focus:ring-[#E9DFFF] placeholder:text-[#9789B0]"
           />
         </div>
       </div>
 
       {/* Groups Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {filtered.map((group) => {
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+        {filtered.map((group, index) => {
           const shortName = group.name.slice(0, 3).toUpperCase()
           
           const handleGroupClick = (e) => {
@@ -145,10 +156,10 @@ export default function Groups() {
 
           return (
             <Link key={group._id} to={`/groups/${group._id}`} onClick={handleGroupClick}>
-              <div className="card-soft overflow-hidden hover:border-[#9B7EDB] transition-all flex flex-col h-full group bg-white">
+              <div className="card-soft overflow-hidden bg-white shadow-[0_12px_28px_rgba(73,58,99,.09)] transition-all duration-200 hover:-translate-y-1 hover:shadow-[0_18px_36px_rgba(73,58,99,.15)] flex flex-col h-full group">
                 {/* Banner */}
-                <div className="h-24 bg-gradient-to-br from-[#E9DFFF] via-[#F3ECFE] to-[#FDF5F1] relative p-4 flex items-center justify-between border-b border-[#E8E0F2]">
-                  <div className="w-12 h-12 rounded-2xl bg-white text-[#493A63] font-extrabold text-base flex items-center justify-center shadow-xs border border-[#E8E0F2]">
+                <div className={`h-28 bg-gradient-to-br ${GROUP_ACCENTS[index % GROUP_ACCENTS.length]} relative p-4 flex items-center justify-between border-b border-[#E8E0F2]`}>
+                  <div className="w-14 h-14 rounded-2xl bg-white/90 text-[#493A63] font-extrabold text-lg flex items-center justify-center shadow-[0_6px_16px_rgba(73,58,99,.12)]">
                     {shortName}
                   </div>
                   {group.isStudying && (
@@ -162,7 +173,7 @@ export default function Groups() {
                 {/* Content */}
                 <div className="p-5 flex-1 flex flex-col justify-between">
                   <div>
-                    <h3 className="text-base font-bold text-[#493A63] group-hover:text-[#9B7EDB] transition-colors">
+                    <h3 className="text-lg font-extrabold text-[#493A63] group-hover:text-[#7655BC] transition-colors">
                       {group.name}
                     </h3>
                     <p className="text-xs text-[#776B88] mt-1 line-clamp-2">{group.description}</p>

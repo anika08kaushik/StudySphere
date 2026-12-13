@@ -39,22 +39,44 @@ export default function ExplorePeoplePanel({ participants, selectedGroupId, onCl
     activePeerRef.current = activePeer
   }, [activePeer])
 
-  // Load requests + connected partners
+  const fetchRequests = useCallback(async () => {
+    const res = await privateChatService.getRequests()
+    const data = res.data?.data
+    if (!Array.isArray(data?.incoming) || !Array.isArray(data?.partners)) {
+      throw new Error('The connections response was invalid.')
+    }
+    return data
+  }, [])
+
   const reloadRequests = useCallback(async () => {
     try {
-      const res = await privateChatService.getRequests()
-      const data = res.data?.data || {}
+      const data = await fetchRequests()
       setIncoming(data.incoming || [])
       setPartners(data.partners || [])
     } catch (err) {
-      setError('Unable to load connections')
+      setError(err.response?.data?.message || err.message || 'Unable to load connections')
       console.warn('getRequests failed:', err?.message)
     }
-  }, [])
+  }, [fetchRequests])
 
   useEffect(() => {
-    reloadRequests()
-  }, [reloadRequests])
+    let cancelled = false
+    fetchRequests()
+      .then((data) => {
+        if (cancelled) return
+        setIncoming(data.incoming)
+        setPartners(data.partners)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setError(err.response?.data?.message || err.message || 'Unable to load connections')
+        console.warn('getRequests failed:', err?.message)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [fetchRequests])
 
   const connectTo = async (user) => {
     setConnectingId(String(user._id))

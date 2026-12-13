@@ -2,6 +2,7 @@ import 'dotenv/config'
 import http from 'node:http'
 import express from 'express'
 import cors from 'cors'
+import helmet from 'helmet'
 import { Server } from 'socket.io'
 import connectDatabase from './config/db.js'
 
@@ -25,6 +26,7 @@ import analyticsRoutes from './routes/analyticsRoutes.js'
 import privateChatRoutes from './routes/privateChatRoutes.js'
 import calendarEventRoutes from './routes/calendarEventRoutes.js'
 
+import { resolveAIConfig } from './services/aiSummaryService.js'
 import { setNotificationIo } from './services/notificationService.js'
 import { setActivityIo } from './services/activityService.js'
 import { setPrivateChatIo } from './services/privateChatService.js'
@@ -33,9 +35,21 @@ const app = express()
 const httpServer = http.createServer(app)
 const port = process.env.PORT || 5000
 
+// Trust the first proxy hop so req.ip reflects the real client IP for
+// rate limiting when deployed behind a load balancer / reverse proxy.
+app.set('trust proxy', 1)
+
+app.use(helmet())
 app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:5173' }))
 app.use(express.json({ limit: '25mb' }))
 app.use(express.urlencoded({ extended: true, limit: '25mb' }))
+
+app.get('/api/health', (_request, response) => {
+  response.status(200).json({
+    success: true,
+    message: 'StudySphere API is running',
+  })
+})
 
 app.use('/api/tasks', taskRoutes)
 app.use('/api/focus', focusRoutes)
@@ -58,13 +72,6 @@ app.use('/api/auth', authRoutes)
 app.use('/api/users', userRoutes)
 app.use('/api/groups', groupRoutes)
 app.use('/api/admin', adminRoutes)
-
-app.get('/api/health', (_request, response) => {
-  response.status(200).json({
-    success: true,
-    message: 'StudySphere API is running',
-  })
-})
 
 const io = new Server(httpServer, {
   cors: { origin: process.env.CLIENT_URL || 'http://localhost:5173' },
@@ -103,6 +110,33 @@ const startServer = async () => {
   }
 
   await connectDatabase()
+
+  // Production configuration checks (names only — never log secret values).
+  if (process.env.NODE_ENV === 'production') {
+    const missingAws = ['AWS_REGION', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_S3_BUCKET']
+      .filter((name) => !process.env[name]?.trim())
+    if (missingAws.length > 0) {
+      console.error(`[config] production missing AWS variables: ${missingAws.join(', ')} — file upload/download will fail until configured`)
+    }
+    const missingSmtp = ['EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USER', 'EMAIL_PASS', 'EMAIL_FROM']
+      .filter((name) => !process.env[name]?.trim())
+    if (missingSmtp.length > 0) {
+      console.error(`[config] production missing SMTP variables: ${missingSmtp.join(', ')} — OTP login emails will not be delivered`)
+    }
+    if (!process.env.OTP_SECRET?.trim()) {
+      console.error('[config] production missing OTP_SECRET — set it to a value different from JWT_SECRET')
+    }
+  }
+
+  // Diagnostics: surface the AI provider selected for this process (never logs secrets).
+  try {
+    const aiConfig = resolveAIConfig(process.env)
+    console.info(
+      `[ai-summary] startup provider=${aiConfig.provider} model=${aiConfig.model}`,
+    )
+  } catch (aiConfigError) {
+    console.warn(`[ai-summary] startup provider misconfigured: ${aiConfigError.message}`)
+  }
 
   httpServer.listen(port, () => {
     console.log(`Server running on port ${port}`)

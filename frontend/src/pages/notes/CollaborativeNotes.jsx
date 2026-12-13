@@ -3,7 +3,6 @@ import * as Y from 'yjs'
 import Avatar from '../../components/ui/Avatar'
 import CollaborativeRichTextEditor from '../../components/CollaborativeRichTextEditor'
 import { useAuth } from '../../hooks/useAuth'
-import { useApp } from '../../context/AppContext'
 import noteService from '../../services/noteService'
 import SocketAwarenessProvider from '../../services/socketAwarenessProvider'
 import socket, {
@@ -23,24 +22,26 @@ import {
   serializeRichTextYDoc,
 } from '../../services/tiptapDocument'
 
-export default function CollaborativeNotes({ groupId = 'g1' }) {
+export default function CollaborativeNotes({ groupId }) {
   const { user } = useAuth()
-  const { avatarConfig } = useApp()
 
-  const currentUserId = user?.id || user?._id || 'u1'
-  const currentUserName = user?.name || avatarConfig?.name || 'You'
+  const currentUserId = user?.id || user?._id || ''
+  const currentUserName = user?.name || 'Student'
 
   // Active Note State
-  const [activeNoteId, setActiveNoteId] = useState(`note-${groupId}-default`)
-  const [notesList, setNotesList] = useState([])
-  const [title, setTitle] = useState('Convolutional Neural Networks (CNN) Notes')
+  const [activeNoteId, setActiveNoteId] = useState('')
+  const [notesLoading, setNotesLoading] = useState(true)
+  const [notesError, setNotesError] = useState('')
+  const [notesLoadAttempt, setNotesLoadAttempt] = useState(0)
+  const [creatingNote, setCreatingNote] = useState(false)
+  const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [document, setDocument] = useState(null)
   const [documentNoteId, setDocumentNoteId] = useState(null)
   const [provider, setProvider] = useState(null)
   const [awarenessUsers, setAwarenessUsers] = useState([])
   const [userRole, setUserRole] = useState('editor') // 'owner', 'editor', 'viewer'
-  const [saveStatus, setSaveStatus] = useState('Saved to cloud')
+  const [saveStatus, setSaveStatus] = useState('Loading note…')
   const [isEditing, setIsEditing] = useState(false)
   const [collaborationError, setCollaborationError] = useState('')
 
@@ -50,7 +51,6 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
   // Modals & Drawers
   const [showHistory, setShowHistory] = useState(false)
   const [showComments, setShowComments] = useState(false)
-  const [showPermissionsModal, setShowPermissionsModal] = useState(false)
   const [newVersionSummary, setNewVersionSummary] = useState('')
 
   // Discussions & Comments
@@ -80,20 +80,48 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
 
   // Fetch real group notes list from backend
   useEffect(() => {
+    let cancelled = false
     const fetchNotes = async () => {
+      setNotesLoading(true)
+      setNotesError('')
+      setActiveNoteId('')
       try {
         const res = await noteService.getNotes(groupId)
-        const list = res.data?.data || []
-        setNotesList(list)
-        if (list.length > 0) {
-          setActiveNoteId(String(list[0]._id))
-        }
+        const list = res.data?.data
+        if (!Array.isArray(list)) throw new Error('The notes response was invalid.')
+        if (cancelled) return
+        setActiveNoteId(list.length > 0 ? String(list[0]._id) : '')
       } catch (err) {
-        console.warn('Could not fetch notes list:', err.message)
+        if (!cancelled) {
+          setNotesError(err.response?.data?.message || err.message || 'Unable to load group notes.')
+        }
+      } finally {
+        if (!cancelled) setNotesLoading(false)
       }
     }
     fetchNotes()
-  }, [groupId])
+    return () => {
+      cancelled = true
+    }
+  }, [groupId, notesLoadAttempt])
+
+  const handleCreateNote = async () => {
+    setCreatingNote(true)
+    setNotesError('')
+    try {
+      const response = await noteService.createNote(groupId, {
+        title: 'Untitled Study Note',
+        content: '',
+      })
+      const note = response.data?.data
+      if (!note?._id) throw new Error('The created note response was invalid.')
+      setActiveNoteId(String(note._id))
+    } catch (error) {
+      setNotesError(error.response?.data?.message || error.message || 'Unable to create a note.')
+    } finally {
+      setCreatingNote(false)
+    }
+  }
 
   // Load note and register real-time sockets
   useEffect(() => {
@@ -193,6 +221,7 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
       setDocument(activeDoc)
       setDocumentNoteId(activeNoteId)
       setContent(serializeRichTextYDoc(activeDoc) || markdown)
+      setSaveStatus('Saved to cloud')
 
       activeProvider = new SocketAwarenessProvider({
         socket,
@@ -219,39 +248,39 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
         const res = await noteService.getNote(activeNoteId)
         if (cancelled) return
         const note = res.data?.data
-        if (note) {
-          setTitle(note.title)
-          setVersions(note.versions || [])
-          setComments(note.comments || [])
-          setIsEditing(false)
-          setCollaborationError('')
+        if (!note) throw new Error('Note not found.')
+        setTitle(note.title)
+        setVersions(note.versions || [])
+        setComments(note.comments || [])
+        setIsEditing(false)
+        setCollaborationError('')
 
-          // Determine user permission
-          const ownerId = String(note.permissions?.owner || note.author || '')
-          const editors = (note.permissions?.editors || []).map(String)
-          const viewers = (note.permissions?.viewers || []).map(String)
+        // Determine user permission
+        const ownerId = String(note.permissions?.owner || note.author || '')
+        const editors = (note.permissions?.editors || []).map(String)
+        const viewers = (note.permissions?.viewers || []).map(String)
 
-          let resolvedRole
-          if (String(currentUserId) === ownerId) {
-            resolvedRole = 'owner'
-          } else if (editors.includes(String(currentUserId))) {
-            resolvedRole = 'editor'
-          } else if (viewers.includes(String(currentUserId))) {
-            resolvedRole = 'viewer'
-          } else {
-            resolvedRole = note.permissions?.defaultAccess || 'editor'
-          }
-          userRoleRef.current = resolvedRole
-          setUserRole(resolvedRole)
-          await initializeDocument({
-            yjsState: note.yjsState,
-            content: note.content || '',
-            editorFormatVersion: note.editorFormatVersion || 1,
-            joinRoom: true,
-          })
+        let resolvedRole
+        if (String(currentUserId) === ownerId) {
+          resolvedRole = 'owner'
+        } else if (editors.includes(String(currentUserId))) {
+          resolvedRole = 'editor'
+        } else if (viewers.includes(String(currentUserId))) {
+          resolvedRole = 'viewer'
+        } else {
+          resolvedRole = note.permissions?.defaultAccess || 'editor'
         }
+        userRoleRef.current = resolvedRole
+        setUserRole(resolvedRole)
+        await initializeDocument({
+          yjsState: note.yjsState,
+          content: note.content || '',
+          editorFormatVersion: note.editorFormatVersion || 1,
+          joinRoom: true,
+        })
       } catch (err) {
         if (!cancelled) {
+          setSaveStatus('Load failed')
           setCollaborationError(err.response?.data?.message || err.message || 'Could not load this note.')
           console.error('Could not load collaborative note:', err)
         }
@@ -458,7 +487,7 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
         setSaveStatus(`Restored to ${version.version}`)
       }
     } catch (err) {
-      console.error('Rollback failed:', err)
+      setCollaborationError(err.response?.data?.message || err.message || 'Could not restore this version.')
     }
   }
 
@@ -467,33 +496,21 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
     e.preventDefault()
     if (!newCommentText.trim()) return
 
-    const mentions = []
-    if (newCommentText.includes('@Rahul')) mentions.push('u2')
-    if (newCommentText.includes('@Anika')) mentions.push('u3')
-
     const commentData = {
       content: newCommentText.trim(),
       section: commentSection.trim() || 'General Note',
-      mentions,
     }
 
     try {
       const res = await noteService.addComment(activeNoteId, commentData)
-      const created = res.data?.data || {
-        _id: `c-${Date.now()}`,
-        authorName: currentUserName,
-        content: newCommentText.trim(),
-        section: commentSection.trim() || 'General Note',
-        resolved: false,
-        replies: [],
-        createdAt: new Date().toISOString(),
-      }
+      const created = res.data?.data
+      if (!created?._id) throw new Error('The comment response was invalid.')
       setComments((prev) => [...prev, created])
       sendNoteComment(activeNoteId, created)
       setNewCommentText('')
       setCommentSection('')
     } catch (err) {
-      console.error('Comment failed:', err)
+      setCollaborationError(err.response?.data?.message || err.message || 'Could not add this comment.')
     }
   }
 
@@ -504,12 +521,8 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
 
     try {
       const res = await noteService.replyComment(activeNoteId, commentId, { content: text.trim() })
-      const createdReply = res.data?.data || {
-        _id: `r-${Date.now()}`,
-        authorName: currentUserName,
-        content: text.trim(),
-        createdAt: new Date().toISOString(),
-      }
+      const createdReply = res.data?.data
+      if (!createdReply?._id) throw new Error('The reply response was invalid.')
       setComments((prev) =>
         prev.map((c) =>
           c._id === commentId ? { ...c, replies: [...(c.replies || []), createdReply] } : c
@@ -517,7 +530,7 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
       )
       setReplyInputMap((prev) => ({ ...prev, [commentId]: '' }))
     } catch (err) {
-      console.error('Reply failed:', err)
+      setCollaborationError(err.response?.data?.message || err.message || 'Could not add this reply.')
     }
   }
 
@@ -529,7 +542,7 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
         prev.map((c) => (c._id === commentId ? { ...c, resolved: !c.resolved } : c))
       )
     } catch (err) {
-      console.error('Resolve failed:', err)
+      setCollaborationError(err.response?.data?.message || err.message || 'Could not update this comment.')
     }
   }
 
@@ -558,6 +571,40 @@ export default function CollaborativeNotes({ groupId = 'g1' }) {
   const currentAwarenessUser = awarenessUsers.find(
     (collaborator) => String(collaborator.id) === String(currentUserId)
   )
+
+  if (notesLoading || notesError || !activeNoteId) {
+    return (
+      <div className="card-soft p-8 bg-white border-[#E8E0F2] text-center space-y-3">
+        {notesLoading ? (
+          <p className="text-sm font-semibold text-[#776B88]">Loading group notes…</p>
+        ) : notesError ? (
+          <>
+            <p role="alert" className="text-sm font-semibold text-rose-700">{notesError}</p>
+            <button
+              type="button"
+              onClick={() => setNotesLoadAttempt((attempt) => attempt + 1)}
+              className="text-xs font-bold text-[#7A58C1] hover:underline"
+            >
+              Try again
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="text-sm font-bold text-[#493A63]">No shared notes yet</p>
+            <p className="text-xs text-[#776B88]">Create the first note for this group.</p>
+            <button
+              type="button"
+              onClick={handleCreateNote}
+              disabled={creatingNote}
+              className="px-4 py-2 rounded-xl bg-[#9B7EDB] hover:bg-[#7A58C1] text-white text-xs font-bold disabled:opacity-50"
+            >
+              {creatingNote ? 'Creating…' : 'Create a study note'}
+            </button>
+          </>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-5 max-w-6xl mx-auto">

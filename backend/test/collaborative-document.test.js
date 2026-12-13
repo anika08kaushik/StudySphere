@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import mongoose from 'mongoose'
 import * as Y from 'yjs'
+import Note from '../src/models/Note.js'
 import {
   getCollaboratorColor,
   isValidAwarenessUpdate,
@@ -9,6 +11,20 @@ import {
   mergeDocumentState,
   withDocumentLock,
 } from '../src/services/collaborativeDocumentService.js'
+
+test('new note versions allow empty content', async () => {
+  const note = new Note({
+    groupId: new mongoose.Types.ObjectId(),
+    title: 'Untitled Study Note',
+    versions: [{
+      version: 'v1.0',
+      title: 'Untitled Study Note',
+      content: '',
+    }],
+  })
+
+  await assert.doesNotReject(note.validate())
+})
 
 test('collaborative document state merges concurrent edits from the same base', () => {
   const base = mergeDocumentState(null, null, 'abc')

@@ -13,7 +13,7 @@ const collaboratorsByFile = new Map()
 const getRoomName = (fileId) => `resource-doc:${fileId}`
 
 const getCollaborator = (socket, fileId) => {
-  const userId = socket.user?.userId || socket.id
+  const userId = socket.user.userId
   const userName = socket.user?.name || 'Student'
   const usedColors = Array.from(collaboratorsByFile.get(fileId)?.entries() || [])
     .filter(([socketId]) => socketId !== socket.id)
@@ -22,7 +22,7 @@ const getCollaborator = (socket, fileId) => {
   return { userId, userName, color, cursor: null, selection: null }
 }
 
-const canAccessDocument = async (socket, fileId) => {
+const canAccessDocument = async (socket, fileId, action = 'view') => {
   if (!mongoose.isValidObjectId(fileId) || !mongoose.isValidObjectId(socket.user?.userId)) {
     return null
   }
@@ -47,7 +47,7 @@ const canAccessDocument = async (socket, fileId) => {
   if (
     !isOwner &&
     !isGroupLeader &&
-    (!isSharedWithUser || !permissions.includes('view'))
+    (!isSharedWithUser || !permissions.includes(action))
   ) {
     return null
   }
@@ -121,7 +121,7 @@ const registerResourceDocumentSocket = (io, socket) => {
     leaveDocument(io, socket, fileId)
   })
 
-  socket.on('resource-doc:update', ({ fileId, update } = {}) => {
+  socket.on('resource-doc:update', async ({ fileId, update } = {}) => {
     const key = String(fileId || '')
     if (
       !socket.data.resourceDocumentIds.has(key) ||
@@ -131,6 +131,25 @@ const registerResourceDocumentSocket = (io, socket) => {
     ) {
       return
     }
+
+    try {
+      const file = await canAccessDocument(socket, key, 'update')
+      if (!file) {
+        socket.emit('resource-doc:error', {
+          fileId: key,
+          message: 'You do not have permission to edit this resource',
+        })
+        return
+      }
+    } catch (error) {
+      console.error('Resource document socket update authorization error:', error)
+      socket.emit('resource-doc:error', {
+        fileId: key,
+        message: 'Unable to verify permission to edit this document',
+      })
+      return
+    }
+
     socket.to(getRoomName(key)).emit('resource-doc:update', {
       fileId: key,
       update,

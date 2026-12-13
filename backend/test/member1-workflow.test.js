@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { readFile, rm } from 'node:fs/promises'
 import { once } from 'node:events'
 import net from 'node:net'
-import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import bcrypt from 'bcryptjs'
 import mongoose from 'mongoose'
@@ -13,6 +17,8 @@ import {
 } from './helpers/connectTestDatabase.js'
 
 const backendPath = fileURLToPath(new URL('../', import.meta.url))
+const otpCapturePath = join(tmpdir(), `studysphere-member1-otp-${process.pid}-${randomUUID()}.txt`)
+const emailTransportPath = fileURLToPath(new URL('./helpers/testEmailTransport.js', import.meta.url))
 
 const getAvailablePort = async () => {
   const server = net.createServer()
@@ -54,7 +60,11 @@ test('Member 1 authentication, profile, group, membership, invitation, and leade
         await once(serverProcess, 'close')
       }
     } finally {
-      await dropTestDatabase()
+      try {
+        await dropTestDatabase()
+      } finally {
+        await rm(otpCapturePath, { force: true })
+      }
     }
   })
 
@@ -62,16 +72,22 @@ test('Member 1 authentication, profile, group, membership, invitation, and leade
 
   const port = await getAvailablePort()
   const tokenSecret = `member1-test-secret-${process.pid}-${Date.now()}`
-  serverProcess = spawn(process.execPath, ['src/server.js'], {
-    cwd: backendPath,
-    env: {
-      ...process.env,
-      MONGO_URI: testMongoUri,
-      JWT_SECRET: tokenSecret,
-      PORT: String(port),
+  serverProcess = spawn(
+    process.execPath,
+    ['--import', pathToFileURL(emailTransportPath).href, 'src/server.js'],
+    {
+      cwd: backendPath,
+      env: {
+        ...process.env,
+        MONGO_URI: testMongoUri,
+        JWT_SECRET: tokenSecret,
+        OTP_SECRET: `member1-test-otp-secret-${process.pid}-${Date.now()}`,
+        TEST_EMAIL_CAPTURE_PATH: otpCapturePath,
+        PORT: String(port),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
+  )
   let diagnostics = ''
   serverProcess.once('error', (error) => { diagnostics += `Spawn error: ${error.message}` })
   serverProcess.once('exit', (code, signal) => { diagnostics += `Process exit: ${code ?? signal}` })
@@ -90,10 +106,18 @@ test('Member 1 authentication, profile, group, membership, invitation, and leade
     })
     return { status: response.status, json: await response.json() }
   }
+  const loginWithOTP = async (email, password) => {
+    const login = await request('POST', '/auth/login', undefined, { email, password })
+    assert.equal(login.status, 200, 'Password login should send a verification code')
+    assert.equal(login.json.requiresOTP, true)
+    const otp = (await readFile(otpCapturePath, 'utf8')).trim()
+    await rm(otpCapturePath, { force: true })
+    return request('POST', '/auth/verify-otp', undefined, { email, otp })
+  }
 
   let health
   let connectionError
-  for (let attempt = 0; attempt < 60; attempt += 1) {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
     if (serverProcess.exitCode !== null) {
       throw new Error(`Backend exited before becoming ready: ${diagnostics}`)
     }
@@ -113,11 +137,9 @@ test('Member 1 authentication, profile, group, membership, invitation, and leade
 
   await runSeed(testMongoUri)
   await runSeed(testMongoUri)
-  const seededLogin = await request('POST', '/auth/login', undefined, {
-    email: 'leader@test.com',
-    password: 'password123',
-  })
+  const seededLogin = await loginWithOTP('leader@test.com', 'password123')
   assert.equal(seededLogin.status, 200)
+  assert.ok(seededLogin.json.data.token)
 
   const unauthenticated = await request('GET', '/users/profile')
   assert.equal(unauthenticated.status, 401)
@@ -138,10 +160,11 @@ test('Member 1 authentication, profile, group, membership, invitation, and leade
   assert.ok(studentToken)
 
   assert.equal((await register('Duplicate User', `leader.${unique}@example.test`)).status, 409)
-  assert.equal((await request('POST', '/auth/login', undefined, {
-    email: `LEADER.${unique}@example.test`,
-    password: 'correct-horse-7',
-  })).status, 200)
+  const caseInsensitiveLogin = await loginWithOTP(
+    `LEADER.${unique}@example.test`,
+    'correct-horse-7',
+  )
+  assert.equal(caseInsensitiveLogin.status, 200)
   assert.equal((await request('POST', '/auth/login', undefined, {
     email: `leader.${unique}@example.test`,
     password: 'wrong-password',
@@ -197,10 +220,7 @@ test('Member 1 authentication, profile, group, membership, invitation, and leade
   assert.equal(join.status, 201)
   assert.equal(join.json.data.role, 'student')
   assert.equal((await request('POST', `/groups/${groupId}/join`, studentToken)).status, 409)
-  const seededStudent1Token = (await request('POST', '/auth/login', undefined, {
-    email: 'student1@test.com',
-    password: 'password123',
-  })).json.data.token
+  const seededStudent1Token = (await loginWithOTP('student1@test.com', 'password123')).json.data.token
   assert.equal((await request('POST', '/groups/join', seededStudent1Token, { groupId })).status, 201)
   assert.equal((await request('GET', `/groups/${groupId}/members`, studentToken)).json.data.length, 3)
 
@@ -208,10 +228,7 @@ test('Member 1 authentication, profile, group, membership, invitation, and leade
     email: 'student2@test.com',
   })
   assert.equal(invite.status, 201)
-  const seededStudentToken = (await request('POST', '/auth/login', undefined, {
-    email: 'student2@test.com',
-    password: 'password123',
-  })).json.data.token
+  const seededStudentToken = (await loginWithOTP('student2@test.com', 'password123')).json.data.token
   const invitations = await request('GET', '/groups/invitations', seededStudentToken)
   assert.equal(invitations.status, 200)
   assert.equal(invitations.json.data.some((invitation) => String(invitation.group._id) === groupId), true)

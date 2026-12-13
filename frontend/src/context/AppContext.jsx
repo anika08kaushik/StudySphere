@@ -1,6 +1,7 @@
-import { createContext, useContext, useState, useEffect } from 'react'
+import { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react'
+import { useAuth } from '../hooks/useAuth'
 import notificationService from '../services/notificationService'
-import { onNewNotification, offNewNotification } from '../services/socket'
+import { connectSocket, disconnectSocket, onNewNotification, offNewNotification } from '../services/socket'
 
 const AppContext = createContext(null)
 
@@ -16,44 +17,81 @@ const DEFAULT_AVATAR = {
 }
 
 export function AppProvider({ children }) {
+  const { user, token, isAuthenticated } = useAuth()
   const [currentGroup, setCurrentGroup] = useState(null)
   const [unreadCount, setUnreadCount] = useState(0)
+  const [notificationToasts, setNotificationToasts] = useState([])
   const [avatarConfig, setAvatarConfig] = useState(DEFAULT_AVATAR)
   const [activeDeskId, setActiveDeskId] = useState(null)
   const [isStudying, setIsStudying] = useState(false)
+  const seenNotificationIdsRef = useRef(new Set())
 
   const updateAvatar = (newConfig) => {
     setAvatarConfig((prev) => ({ ...prev, ...newConfig }))
   }
 
-  // Load real unread count on startup and listen to real-time events
   useEffect(() => {
-    const token = localStorage.getItem('studysphere_token')
-    if (token) {
-      notificationService
-        .getNotifications()
-        .then((res) => {
-          const data = res.data?.data
-          if (Array.isArray(data)) {
-            setUnreadCount(data.filter((n) => !n.read).length)
-          }
-        })
-        .catch(() => {})
+    if (isAuthenticated && token) {
+      connectSocket(user, token)
+    } else {
+      disconnectSocket()
+    }
+  }, [isAuthenticated, token, user])
+
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      return undefined
     }
 
+    let active = true
+    notificationService.getNotifications()
+      .then((response) => {
+        const notifications = response.data?.data
+        if (active && Array.isArray(notifications)) {
+          setUnreadCount(notifications.filter((notification) => !notification.read).length)
+        }
+      })
+      .catch((error) => {
+        console.error('Unable to load the initial notification count:', error)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [isAuthenticated, token])
+
+  useEffect(() => {
     const handleLiveNotif = (notif) => {
-      if (!notif) return
-      const storedUser = localStorage.getItem('studysphere_user')
-      const currentUserId = storedUser ? JSON.parse(storedUser)?.id || JSON.parse(storedUser)?._id : null
-      if (!notif.recipient || (currentUserId && String(notif.recipient) === String(currentUserId))) {
-        setUnreadCount((prev) => prev + 1)
-      }
+      const currentUserId = user?.id || user?._id
+      const recipientId =
+        typeof notif?.recipient === 'object'
+          ? notif.recipient?._id || notif.recipient?.id
+          : notif?.recipient
+      const notificationId = notif?._id ? String(notif._id) : ''
+      if (!currentUserId || !recipientId || !notificationId) return
+      if (String(recipientId) !== String(currentUserId)) return
+
+      const seenIds = seenNotificationIdsRef.current
+      if (seenIds.has(notificationId)) return
+      seenIds.add(notificationId)
+      if (seenIds.size > 500) seenIds.delete(seenIds.values().next().value)
+
+      if (!notif.read) setUnreadCount((count) => count + 1)
+      setNotificationToasts((current) =>
+        [notif, ...current.filter((toast) => String(toast._id) !== notificationId)].slice(0, 5),
+      )
     }
 
     onNewNotification(handleLiveNotif)
     return () => {
       offNewNotification(handleLiveNotif)
     }
+  }, [user])
+
+  const dismissNotificationToast = useCallback((notificationId) => {
+    setNotificationToasts((current) =>
+      current.filter((toast) => String(toast._id) !== String(notificationId)),
+    )
   }, [])
 
   return (
@@ -63,6 +101,8 @@ export function AppProvider({ children }) {
         setCurrentGroup,
         unreadCount,
         setUnreadCount,
+        notificationToasts,
+        dismissNotificationToast,
         avatarConfig,
         updateAvatar,
         activeDeskId,

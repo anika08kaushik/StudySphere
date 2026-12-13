@@ -1,10 +1,10 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Link } from 'react-router-dom'
-import { notifications as initialNotifs } from '../../mock/notifications'
 import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../hooks/useAuth'
 import notificationService from '../../services/notificationService'
 import { onNewNotification, offNewNotification } from '../../services/socket'
+import getNotificationDestination from '../../components/notifications/notificationDestination'
 
 export default function Notifications() {
   const { setUnreadCount } = useApp()
@@ -12,65 +12,75 @@ export default function Notifications() {
   const [notifs, setNotifs] = useState([])
   const [filter, setFilter] = useState('all')
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [pendingReadUpdates, setPendingReadUpdates] = useState([])
+  const pendingReadUpdatesRef = useRef(new Set())
 
   const currentUserId = user?.id || user?._id || null
 
-  const fetchNotifications = useCallback(async () => {
-    try {
-      setLoading(true)
-      const response = await notificationService.getNotifications()
-      const data = response.data?.data
+  const requestNotifications = useCallback(async () => {
+    const response = await notificationService.getNotifications()
+    const data = response.data?.data
+    if (!Array.isArray(data)) throw new Error('The notifications response was invalid.')
+    return data
+  }, [])
 
-      if (Array.isArray(data)) {
-        setNotifs(data)
-        setUnreadCount(data.filter((n) => !n.read).length)
-      } else {
-        setNotifs([])
-        setUnreadCount(0)
-      }
+  const fetchNotifications = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const data = await requestNotifications()
+      setNotifs(data)
+      setUnreadCount(data.filter((n) => !n.read).length)
     } catch (err) {
-      console.warn('Notification fetch warning:', err.message)
-      // Only fallback to mock if completely unauthenticated in local dev
-      const token = localStorage.getItem('studysphere_token')
-      if (!token && process.env.NODE_ENV !== 'production') {
-        setNotifs(initialNotifs)
-        setUnreadCount(initialNotifs.filter((n) => !n.read).length)
-      } else {
-        setNotifs([])
-        setUnreadCount(0)
-      }
+      setNotifs([])
+      setUnreadCount(0)
+      setError(err.response?.data?.message || err.message || 'Unable to load notifications.')
     } finally {
       setLoading(false)
     }
-  }, [setUnreadCount])
+  }, [requestNotifications, setUnreadCount])
 
   useEffect(() => {
-    fetchNotifications()
+    let cancelled = false
+    requestNotifications()
+      .then((data) => {
+        if (cancelled) return
+        setNotifs(data)
+        setUnreadCount(data.filter((n) => !n.read).length)
+        setError('')
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setNotifs([])
+        setUnreadCount(0)
+        setError(err.response?.data?.message || err.message || 'Unable to load notifications.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
 
     // Real-time listener for incoming notifications
     const handleIncomingNotif = (newNotif) => {
       if (!newNotif) return
-      const storedUser = localStorage.getItem('studysphere_user')
-      const myId = currentUserId || (storedUser ? JSON.parse(storedUser)?.id || JSON.parse(storedUser)?._id : null)
-
-      const isTargeted = !newNotif.recipient || (myId && String(newNotif.recipient) === String(myId))
+      const isTargeted =
+        currentUserId && String(newNotif.recipient) === String(currentUserId)
       if (isTargeted) {
-        setNotifs((prev) => {
-          if (prev.some((item) => String(item._id) === String(newNotif._id))) {
-            return prev
-          }
-          const updated = [newNotif, ...prev]
-          setUnreadCount(updated.filter((n) => !n.read).length)
-          return updated
-        })
+        setNotifs((prev) =>
+          prev.some((item) => String(item._id) === String(newNotif._id))
+            ? prev
+            : [newNotif, ...prev],
+        )
       }
     }
 
     onNewNotification(handleIncomingNotif)
     return () => {
+      cancelled = true
       offNewNotification(handleIncomingNotif)
     }
-  }, [fetchNotifications, currentUserId, setUnreadCount])
+  }, [requestNotifications, currentUserId, setUnreadCount])
 
   const filtered = notifs.filter((n) => {
     if (filter === 'unread') return !n.read
@@ -84,27 +94,44 @@ export default function Notifications() {
   const unreadCount = notifs.filter((n) => !n.read).length
 
   const markAllRead = async () => {
+    setActionError('')
     try {
       await notificationService.markAllAsRead()
-    } catch {
-      // optimistic
+      setNotifs((prev) => prev.map((n) => ({ ...n, read: true })))
+      setUnreadCount(0)
+    } catch (err) {
+      setActionError(err.response?.data?.message || err.message || 'Unable to mark notifications as read.')
     }
-    setNotifs((prev) => prev.map((n) => ({ ...n, read: true })))
-    setUnreadCount(0)
   }
 
-  const markSingleRead = async (id) => {
+  const setNotificationReadStatus = async (id, read) => {
+    const notificationId = String(id)
+    if (pendingReadUpdatesRef.current.has(notificationId)) return
+    pendingReadUpdatesRef.current.add(notificationId)
+    setPendingReadUpdates((current) => [...current, notificationId])
+    setActionError('')
     try {
-      await notificationService.markAsRead(id)
-    } catch {
-      // optimistic
+      if (read) await notificationService.markAsRead(id)
+      else await notificationService.markAsUnread(id)
+      const next = notifs.map((notification) =>
+        String(notification._id) === notificationId ? { ...notification, read } : notification,
+      )
+      setNotifs(next)
+      setUnreadCount(next.filter((notification) => !notification.read).length)
+    } catch (err) {
+      setActionError(
+        err.response?.data?.message ||
+          err.message ||
+          `Unable to mark notification as ${read ? 'read' : 'unread'}.`,
+      )
+    } finally {
+      pendingReadUpdatesRef.current.delete(notificationId)
+      setPendingReadUpdates((current) => current.filter((pendingId) => pendingId !== notificationId))
     }
-    setNotifs((prev) => {
-      const next = prev.map((n) => (n._id === id ? { ...n, read: true } : n))
-      setUnreadCount(next.filter((n) => !n.read).length)
-      return next
-    })
   }
+
+  const markSingleRead = (id) => setNotificationReadStatus(id, true)
+  const markSingleUnread = (id) => setNotificationReadStatus(id, false)
 
   const getNotificationIcon = (type) => {
     switch (type) {
@@ -141,7 +168,11 @@ export default function Notifications() {
             </span>
           </div>
           <p className="text-xs text-[#776B88] mt-1">
-            {unreadCount > 0 ? `${unreadCount} unread collaboration notifications` : 'All caught up!'}
+            {error
+              ? 'Notifications are unavailable.'
+              : unreadCount > 0
+                ? `${unreadCount} unread collaboration notifications`
+                : 'All caught up!'}
           </p>
         </div>
 
@@ -181,17 +212,28 @@ export default function Notifications() {
 
       {/* Notifications List */}
       <div className="card-soft p-4 bg-white border-[#E8E0F2] space-y-3">
+        {actionError && (
+          <p role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700">
+            {actionError}
+          </p>
+        )}
         {loading ? (
           <div className="p-12 text-center text-xs font-semibold text-[#776B88]">
             <div className="inline-block animate-spin rounded-full h-6 w-6 border-b-2 border-[#9B7EDB] mb-2" />
             <p>Loading real-time notifications...</p>
           </div>
+        ) : error ? (
+          <div role="alert" className="p-12 text-center text-xs font-semibold text-rose-700">
+            <p>{error}</p>
+            <button type="button" onClick={fetchNotifications} className="mt-3 text-[#7A58C1] hover:underline">
+              Try again
+            </button>
+          </div>
         ) : (
           filtered.map((n) => (
             <div
               key={n._id}
-              onClick={() => markSingleRead(n._id)}
-              className={`p-4 rounded-2xl border transition-all flex items-start gap-4 cursor-pointer ${
+              className={`p-4 rounded-2xl border transition-all flex items-start gap-4 ${
                 !n.read
                   ? 'bg-[#F3ECFE] border-[#C9B8E8] shadow-xs'
                   : 'bg-white border-[#E8E0F2] hover:border-[#C9B8E8]'
@@ -217,11 +259,10 @@ export default function Notifications() {
                   {n.message}
                 </p>
 
-                {n.groupId && (
+                {getNotificationDestination(n) && (
                   <div className="mt-2 flex items-center gap-2">
                     <Link
-                      to={n.type === 'mention' ? '/chat' : `/groups/${n.groupId}`}
-                      onClick={(e) => e.stopPropagation()}
+                      to={getNotificationDestination(n)}
                       className="text-[11px] font-bold text-[#9B7EDB] hover:underline flex items-center gap-1"
                     >
                       <span>View in {n.type === 'mention' ? 'Chat' : 'Workspace'}</span>
@@ -231,14 +272,25 @@ export default function Notifications() {
                 )}
               </div>
 
-              {!n.read && (
-                <span className="w-2.5 h-2.5 rounded-full bg-[#9B7EDB] shrink-0 mt-2" title="Unread" />
-              )}
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                {!n.read && (
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#9B7EDB]" title="Unread" />
+                )}
+                <button
+                  type="button"
+                  onClick={() => (n.read ? markSingleUnread(n._id) : markSingleRead(n._id))}
+                  disabled={pendingReadUpdates.includes(String(n._id))}
+                  aria-label={`Mark notification as ${n.read ? 'unread' : 'read'}`}
+                  className="rounded-lg px-2 py-1 text-[10px] font-bold text-[#6B4E9B] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#7A58C1] disabled:cursor-wait disabled:opacity-60"
+                >
+                  Mark as {n.read ? 'unread' : 'read'}
+                </button>
+              </div>
             </div>
           ))
         )}
 
-        {!loading && filtered.length === 0 && (
+        {!loading && !error && filtered.length === 0 && (
           <div className="p-12 text-center space-y-2">
             <span className="text-3xl">🔔</span>
             <p className="text-sm font-bold text-[#493A63]">No notifications right now</p>

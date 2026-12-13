@@ -20,4 +20,3 @@ Direct messaging and peer connect requests between members in focus rooms are ha
 - `chat_request:new`: Notifies a user of a new incoming buddy connection request.
 - `chat_request:update`: Notifies both parties when a request is accepted or declined.
 - `dm:new`: Delivers incoming real-time direct messages to the active chat session.
-

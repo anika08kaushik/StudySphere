@@ -91,11 +91,29 @@ const fileSchema = new mongoose.Schema(
       type: Number,
       default: 1,
     },
+
+    aiSummary: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
+    aiSummaryVersion: {
+      type: Number,
+      default: null,
+    },
+
+    aiSummaryGeneratedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
   }
 );
+
+fileSchema.index({ groupId: 1, createdAt: -1 });
+fileSchema.index({ groupId: 1, folderId: 1 });
 
 const File = mongoose.model("File", fileSchema);
 
