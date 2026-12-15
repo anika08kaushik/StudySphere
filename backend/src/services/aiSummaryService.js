@@ -124,10 +124,11 @@ export const resolveAIConfig = (env = process.env) => {
 
   if (provider === 'ollama') {
     return {
-      provider,
-      baseUrl: env.OLLAMA_BASE_URL?.trim().replace(/\/+$/, '') || DEFAULT_OLLAMA_BASE_URL,
-      model: env.OLLAMA_MODEL?.trim() || DEFAULT_OLLAMA_MODEL,
-      keepAlive: env.OLLAMA_KEEP_ALIVE?.trim() || DEFAULT_OLLAMA_KEEP_ALIVE,
+  provider,
+  baseUrl: env.OLLAMA_BASE_URL?.trim().replace(/\/+$/, '') || DEFAULT_OLLAMA_BASE_URL,
+  model: env.OLLAMA_MODEL?.trim() || DEFAULT_OLLAMA_MODEL,
+  keepAlive: env.OLLAMA_KEEP_ALIVE?.trim() || DEFAULT_OLLAMA_KEEP_ALIVE,
+  proxyToken: env.OLLAMA_PROXY_TOKEN?.trim() || null,
     }
   }
 
@@ -469,7 +470,11 @@ const callAIProvider = async ({
     if (config.provider === 'ollama') {
       response = await fetchImpl(`${config.baseUrl}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(config.proxyToken
+            ? { Authorization: `Bearer ${config.proxyToken}` }
+            : {}),},
         body: JSON.stringify({
           model: config.model,
           messages: [
