@@ -39,8 +39,13 @@ const port = process.env.PORT || 5000
 // rate limiting when deployed behind a load balancer / reverse proxy.
 app.set('trust proxy', 1)
 
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean)
+
 app.use(helmet())
-app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:5173' }))
+app.use(cors({ origin: allowedOrigins }))
 app.use(express.json({ limit: '25mb' }))
 app.use(express.urlencoded({ extended: true, limit: '25mb' }))
 
@@ -74,7 +79,7 @@ app.use('/api/groups', groupRoutes)
 app.use('/api/admin', adminRoutes)
 
 const io = new Server(httpServer, {
-  cors: { origin: process.env.CLIENT_URL || 'http://localhost:5173' },
+  cors: { origin: allowedOrigins },
   maxHttpBufferSize: 1e8,
 })
 
