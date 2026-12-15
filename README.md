@@ -105,3 +105,51 @@ It brings study groups, collaborative notes, secure document sharing, resource m
                                         │ Documents    │
                                         │ Sessions     │
                                         └──────────────┘
+
+---
+
+# Run Backend with nginx (Docker)
+
+These commands run the backend behind nginx. nginx listens on port `80` and sends traffic to the backend on port `5000`.
+
+## Start (after a laptop restart)
+
+1. Start Docker Desktop.
+2. From the project root, run:
+
+```bash
+docker compose up -d --build
+```
+
+3. Check that it works:
+
+```bash
+curl http://localhost/api/health
+```
+
+You should get `{"success":true,"message":"StudySphere API is running"}`.
+
+## Temporary public link (Cloudflare quick tunnel)
+
+The link stops when the laptop restarts, and a new start gives a new address.
+
+Install once (if `cloudflared` is not installed):
+
+```bash
+mkdir -p "$HOME/.local/bin" && curl -L -sS -o "$HOME/.local/bin/cloudflared.exe" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe
+```
+
+Start the tunnel:
+
+```bash
+"$HOME/.local/bin/cloudflared.exe" tunnel --url http://localhost:80 --protocol http2
+```
+
+Copy the `https://....trycloudflare.com` address from the output.
+
+## Stop
+
+```bash
+taskkill //F //IM cloudflared.exe
+docker compose down
+```
